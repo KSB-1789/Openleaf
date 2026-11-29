@@ -65,15 +65,6 @@ npm run build
 npm run start
 ```
 
-### Deploy to Cloudflare Pages / Workers
-
-Openleaf includes a static export pipeline (`scripts/export-static.mjs`) with caching and security headers in `public/_headers`:
-
-- **Build command:** `npm run build:static`
-- **Build output directory:** `out`
-
-When deployed as a static site, Openleaf runs in local-first browser mode (including `.zip` export and direct GitHub push) and gracefully skips server-only account sync endpoints.
-
 ---
 
 ## Using it
