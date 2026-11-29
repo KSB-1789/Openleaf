@@ -1,0 +1,1288 @@
+'use client';
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
+import {
+  AlertTriangle,
+  Archive,
+  ArrowDownToLine,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Circle,
+  Code2,
+  Copy,
+  Download,
+  FileCode2,
+  FileText,
+  FileUp,
+  Folder,
+  FolderOpen,
+  GitBranch,
+  History,
+  Info,
+  Layers3,
+  Menu,
+  PanelLeft,
+  PanelRight,
+  Pencil,
+  Play,
+  Plus,
+  RotateCcw,
+  Search,
+  Settings2,
+  Share2,
+  TerminalSquare,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import SaveLocationPopover, { type SignedInUser, type SyncState } from '@/components/app/SaveLocationPopover';
+import { copyTextToClipboard, downloadCompiledPdf, downloadFile, openInOverleaf } from '@/lib/exporters';
+import { renderLatexDocument } from '@/lib/latex-renderer';
+import { createZipBlob } from '@/lib/zip';
+import type { LatexThemeStyle } from '@/types/mathwrite';
+
+const INITIAL_LATEX = String.raw`\documentclass[11pt]{article}
+\usepackage{amsmath, amssymb, amsthm}
+\usepackage{geometry}
+\geometry{margin=1in}
+
+\title{A short note on convergence}
+\author{Openleaf Research Group}
+\date{November 2026}
+
+\begin{document}
+\maketitle
+
+\section{Overview}
+
+We study a familiar idea from analysis: a sequence converges when its terms become arbitrarily close to a fixed value. The definition is compact, but it captures the heart of rigorous approximation.
+
+\begin{theorem}
+Let $(a_n)$ be a sequence of real numbers. If $a_n \to L$ and $b_n \to M$, then
+\[
+  a_n + b_n \longrightarrow L + M.
+\]
+\end{theorem}
+
+\begin{proof}
+Fix $\varepsilon > 0$. Choose $N_1$ and $N_2$ so that
+\[
+|a_n - L| < \frac{\varepsilon}{2}, \qquad |b_n - M| < \frac{\varepsilon}{2}
+\]
+whenever $n \geq N_1$ and $n \geq N_2$. For $n \geq \max\{N_1,N_2\}$, the triangle inequality gives
+\[
+|(a_n+b_n)-(L+M)| \leq |a_n-L| + |b_n-M| < \varepsilon.
+\]
+\end{proof}
+
+\section{A useful pattern}
+
+The same argument appears throughout analysis. Isolate the error, split it into manageable pieces, and choose one index that satisfies every bound at once.
+
+\end{document}`;
+
+const INITIAL_FILES: Record<string, string> = {
+  'main.tex': INITIAL_LATEX,
+  'references.bib': String.raw`@book{rudin,
+  title     = {Principles of Mathematical Analysis},
+  author    = {Rudin, Walter},
+  publisher = {McGraw-Hill},
+  year      = {1976}
+}`,
+  'sections/overview.tex': String.raw`\section{Overview}
+
+We study a familiar idea from analysis: a sequence converges when its terms become arbitrarily close to a fixed value.`,
+  'assets/diagram.tikz': String.raw`\begin{tikzpicture}
+  \draw[blue] (0,0) -- (2,1) -- (4,0);
+\end{tikzpicture}`,
+  'README.md': '# Research notes\n\nAn open, local-first LaTeX workspace.\n',
+};
+
+type CompileState = 'idle' | 'compiling' | 'success' | 'error';
+type ViewMode = 'split' | 'code' | 'pdf';
+
+type FileRow = {
+  path: string;
+  label: string;
+  kind: 'file' | 'folder';
+  depth: number;
+  icon?: 'tex' | 'bib' | 'tikz' | 'md';
+};
+
+type SyncSnapshot = {
+  files: Record<string, string>;
+  activeFile: string;
+  projectName: string;
+};
+
+type HistoryEntry = {
+  id: string;
+  label: string;
+  savedAt: string;
+  projectName: string;
+  activeFile: string;
+  files: Record<string, string>;
+};
+
+type LogEntry = {
+  time: string;
+  level: 'ok' | 'info' | 'err';
+  text: string;
+};
+
+const FILE_PRIORITY = ['main.tex', 'references.bib', 'sections/overview.tex', 'assets/diagram.tikz', 'README.md'];
+const ZOOM_LEVELS = [75, 90, 100, 115, 125] as const;
+const HISTORY_STORAGE_KEY = 'openleaf-history:v1';
+
+function nowTimeLabel(): string {
+  const d = new Date();
+  return d.toTimeString().slice(0, 8);
+}
+
+function iconForPath(path: string): FileRow['icon'] {
+  if (path.endsWith('.bib')) return 'bib';
+  if (path.endsWith('.tikz')) return 'tikz';
+  if (path.endsWith('.md')) return 'md';
+  return 'tex';
+}
+
+function buildFileRows(fileMap: Record<string, string>, query: string): FileRow[] {
+  const needle = query.trim().toLowerCase();
+  const orderedPaths = [
+    ...FILE_PRIORITY.filter((path) => path in fileMap),
+    ...Object.keys(fileMap).filter((path) => !FILE_PRIORITY.includes(path)).sort(),
+  ].filter((path) => {
+    if (!needle) return true;
+    return path.toLowerCase().includes(needle) || (fileMap[path] ?? '').toLowerCase().includes(needle);
+  });
+
+  const rows: FileRow[] = [];
+  const seen = new Set<string>();
+
+  orderedPaths.forEach((path) => {
+    const parts = path.split('/');
+    for (let depth = 0; depth < parts.length - 1; depth += 1) {
+      const folderPath = parts.slice(0, depth + 1).join('/');
+      if (!seen.has(folderPath)) {
+        seen.add(folderPath);
+        rows.push({ path: folderPath, label: parts[depth], kind: 'folder', depth });
+      }
+    }
+    if (!seen.has(path)) {
+      seen.add(path);
+      rows.push({ path, label: parts[parts.length - 1], kind: 'file', depth: parts.length - 1, icon: iconForPath(path) });
+    }
+  });
+  return rows;
+}
+
+function highlightLatex(line: string) {
+  return line.split(/(\\[a-zA-Z]+|%.*$|[{}[\]])/g).map((part, index) => {
+    if (part.startsWith('%')) return <span className="code-comment" key={index}>{part}</span>;
+    if (part.startsWith('\\')) return <span className="code-command" key={index}>{part}</span>;
+    if (/^[{}[\]]$/.test(part)) return <span className="code-brace" key={index}>{part}</span>;
+    return <React.Fragment key={index}>{part}</React.Fragment>;
+  });
+}
+
+function fileIcon(row: FileRow) {
+  if (row.kind === 'folder') return <Folder className="workspace-file-icon workspace-folder-icon" />;
+  if (row.icon === 'bib') return <Archive className="workspace-file-icon workspace-bib-icon" />;
+  if (row.icon === 'tikz') return <Layers3 className="workspace-file-icon workspace-tikz-icon" />;
+  if (row.icon === 'md') return <FileText className="workspace-file-icon workspace-md-icon" />;
+  return <FileCode2 className="workspace-file-icon workspace-tex-icon" />;
+}
+
+function balancedBraces(source: string) {
+  let depth = 0;
+  for (let index = 0; index < source.length; index += 1) {
+    if (source[index] === '\\') {
+      index += 1;
+      continue;
+    }
+    if (source[index] === '{') depth += 1;
+    if (source[index] === '}') depth -= 1;
+    if (depth < 0) return false;
+  }
+  return depth === 0;
+}
+
+export default function OverleafWorkspacePage() {
+  const [files, setFiles] = useState(INITIAL_FILES);
+  const [activeFile, setActiveFile] = useState('main.tex');
+  const [openTabs, setOpenTabs] = useState<string[]>(['main.tex']);
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({ sections: true, assets: true });
+  const [searchQuery, setSearchQuery] = useState('');
+  const [viewMode, setViewMode] = useState<ViewMode>('split');
+  const [compileState, setCompileState] = useState<CompileState>('idle');
+  const [lastCompiled, setLastCompiled] = useState('not yet');
+  const [editorPercent, setEditorPercent] = useState(52);
+  const [leftOpen, setLeftOpen] = useState(false);
+  const [rightOpen, setRightOpen] = useState(true);
+  const [toast, setToast] = useState('');
+  const [projectName, setProjectName] = useState('research-notes');
+  const [newFileOpen, setNewFileOpen] = useState(false);
+  const [newFileName, setNewFileName] = useState('notes.tex');
+  const [renameTarget, setRenameTarget] = useState<string | null>(null);
+  const [renameValue, setRenameValue] = useState('');
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [historyEntries, setHistoryEntries] = useState<HistoryEntry[]>([]);
+  const [latexStyle, setLatexStyle] = useState<LatexThemeStyle>('tagged');
+  const [editorFontSize, setEditorFontSize] = useState<12 | 13 | 14>(12);
+  const [autoCompile, setAutoCompile] = useState(false);
+  const [zoomPercent, setZoomPercent] = useState<(typeof ZOOM_LEVELS)[number]>(100);
+  const [cursorPos, setCursorPos] = useState({ line: 1, col: 1 });
+  const [renderLogs, setRenderLogs] = useState<LogEntry[]>([
+    { time: 'ready', level: 'info', text: 'Workspace initialized' },
+    { time: 'ready', level: 'info', text: 'KaTeX 0.16 local engine ready' },
+  ]);
+
+  const [storageReady, setStorageReady] = useState(false);
+  const [signedInUser, setSignedInUser] = useState<SignedInUser | null>(null);
+  const [syncState, setSyncState] = useState<SyncState>('local');
+  const [remoteLoaded, setRemoteLoaded] = useState(false);
+  const [syncConflict, setSyncConflict] = useState<SyncSnapshot | null>(null);
+
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const gutterRef = useRef<HTMLDivElement>(null);
+  const highlightRef = useRef<HTMLPreElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const uploadInputRef = useRef<HTMLInputElement>(null);
+  const resizingRef = useRef(false);
+  const syncRevisionRef = useRef(0);
+  const remoteLoadStartedRef = useRef(false);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const currentSource = files[activeFile] ?? '';
+  const lines = useMemo(() => currentSource.split('\n'), [currentSource]);
+  const mainSource = files['main.tex'] ?? INITIAL_LATEX;
+  const previewHtml = useMemo(
+    () => renderLatexDocument(mainSource, { latexStyle }),
+    [mainSource, latexStyle]
+  );
+  const fileRows = useMemo(() => buildFileRows(files, searchQuery), [files, searchQuery]);
+  const sourceIsValid = balancedBraces(currentSource);
+  const hasUnsavedChanges = compileState === 'idle' || compileState === 'error';
+
+  const notify = useCallback((message: string) => {
+    setToast(message);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(''), 2600);
+  }, []);
+
+  useEffect(() => {
+    document.title = `${projectName} · Openleaf`;
+  }, [projectName]);
+
+  useEffect(() => {
+    try {
+      const stored = window.localStorage.getItem('openleaf-workspace:v1');
+      if (stored) {
+        const parsed = JSON.parse(stored) as { files?: Record<string, string>; activeFile?: string; projectName?: string };
+        if (parsed.files && typeof parsed.files === 'object') {
+          setFiles(parsed.files);
+          if (parsed.activeFile && parsed.activeFile in parsed.files) {
+            setActiveFile(parsed.activeFile);
+            setOpenTabs([parsed.activeFile]);
+          }
+        }
+        if (parsed.projectName && typeof parsed.projectName === 'string') setProjectName(parsed.projectName);
+      }
+      const storedHistory = window.localStorage.getItem(HISTORY_STORAGE_KEY);
+      if (storedHistory) {
+        const parsedHistory = JSON.parse(storedHistory) as HistoryEntry[];
+        if (Array.isArray(parsedHistory)) setHistoryEntries(parsedHistory);
+      }
+    } catch {
+      try { window.localStorage.removeItem('openleaf-workspace:v1'); } catch { /* Storage unavailable */ }
+    }
+    setStorageReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (!storageReady) return;
+    try {
+      window.localStorage.setItem('openleaf-workspace:v1', JSON.stringify({ files, activeFile, projectName }));
+    } catch {
+      notify('Browser storage is full; download a .zip backup.');
+    }
+  }, [files, activeFile, projectName, storageReady, notify]);
+
+  useEffect(() => {
+    if (!storageReady) return;
+    try {
+      window.localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(historyEntries.slice(0, 20)));
+    } catch {
+      /* ignore quota errors for history */
+    }
+  }, [historyEntries, storageReady]);
+
+  useEffect(() => {
+    fetch('/api/auth/session', { cache: 'no-store' })
+      .then(async (response) => {
+        const contentType = response.headers.get('content-type') || '';
+        if (!response.ok || !contentType.includes('application/json')) return null;
+        const data = (await response.json()) as { user?: SignedInUser | null };
+        return data.user || null;
+      })
+      .then((user) => setSignedInUser(user))
+      .catch(() => setSignedInUser(null));
+  }, []);
+
+  useEffect(() => {
+    if (!storageReady || !signedInUser || remoteLoaded || remoteLoadStartedRef.current) return;
+    remoteLoadStartedRef.current = true;
+    fetch('/api/projects', { cache: 'no-store' })
+      .then(async (response) => {
+        const contentType = response.headers.get('content-type') || '';
+        if (!response.ok || !contentType.includes('application/json')) return null;
+        return (await response.json()) as { projects?: Array<{ files?: Record<string, string>; activeFile?: string; projectName?: string }> };
+      })
+      .then((data) => {
+        const latest = data?.projects?.[0];
+        if (latest?.files && Object.keys(latest.files).length > 0) {
+          const remoteSnapshot: SyncSnapshot = {
+            files: latest.files,
+            activeFile: latest.activeFile || 'main.tex',
+            projectName: latest.projectName || 'untitled-project',
+          };
+          const localIsDefault = projectName === 'research-notes'
+            && activeFile === 'main.tex'
+            && JSON.stringify(files) === JSON.stringify(INITIAL_FILES);
+          const localMatchesRemote = projectName === remoteSnapshot.projectName
+            && activeFile === remoteSnapshot.activeFile
+            && JSON.stringify(files) === JSON.stringify(remoteSnapshot.files);
+          if (localIsDefault || localMatchesRemote) {
+            setFiles(remoteSnapshot.files);
+            setActiveFile(remoteSnapshot.activeFile);
+            setOpenTabs([remoteSnapshot.activeFile]);
+            setProjectName(remoteSnapshot.projectName);
+            notify('Loaded your latest synced project');
+          } else {
+            setSyncConflict(remoteSnapshot);
+            notify('A synced project was found; choose which copy to keep');
+          }
+        }
+        setRemoteLoaded(true);
+      })
+      .catch(() => setRemoteLoaded(true));
+  }, [activeFile, files, notify, projectName, remoteLoaded, signedInUser, storageReady]);
+
+  useEffect(() => {
+    if (!storageReady || !signedInUser || !remoteLoaded || syncConflict) return;
+    const revision = syncRevisionRef.current + 1;
+    syncRevisionRef.current = revision;
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      setSyncState('syncing');
+      fetch('/api/projects', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ projectId: 'workspace', projectName, files, activeFile }),
+        signal: controller.signal,
+      })
+        .then((response) => {
+          if (!response.ok) throw new Error('sync failed');
+          if (syncRevisionRef.current === revision) setSyncState('synced');
+        })
+        .catch((error: unknown) => {
+          if (error instanceof DOMException && error.name === 'AbortError') return;
+          if (syncRevisionRef.current === revision) setSyncState('error');
+        });
+    }, 700);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [activeFile, files, projectName, remoteLoaded, signedInUser, storageReady, syncConflict]);
+
+  useEffect(() => {
+    const move = (event: PointerEvent) => {
+      if (!resizingRef.current || !workspaceRef.current) return;
+      const bounds = workspaceRef.current.getBoundingClientRect();
+      const percent = ((event.clientX - bounds.left) / bounds.width) * 100;
+      setEditorPercent(Math.max(32, Math.min(68, percent)));
+    };
+    const stop = () => { resizingRef.current = false; };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', stop);
+    return () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', stop);
+    };
+  }, []);
+
+  const recordCheckpoint = useCallback((label: string, snapshotFiles: Record<string, string>) => {
+    const entry: HistoryEntry = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      label,
+      savedAt: nowTimeLabel(),
+      projectName,
+      activeFile,
+      files: { ...snapshotFiles },
+    };
+    setHistoryEntries((prev) => [entry, ...prev].slice(0, 20));
+  }, [activeFile, projectName]);
+
+  const compile = useCallback(() => {
+    setCompileState('compiling');
+    const startedAt = nowTimeLabel();
+    setRenderLogs([
+      { time: startedAt, level: 'info', text: `Processing ${activeFile}` },
+      { time: startedAt, level: 'info', text: 'Checking braces and math blocks' },
+    ]);
+    window.setTimeout(() => {
+      const finishedAt = nowTimeLabel();
+      if (!balancedBraces(files['main.tex'] ?? '')) {
+        setCompileState('error');
+        setRenderLogs((prev) => [
+          { time: finishedAt, level: 'err', text: 'Unbalanced braces in main.tex' },
+          ...prev,
+        ]);
+        notify('Render failed · check unbalanced braces');
+        return;
+      }
+      setCompileState('success');
+      setLastCompiled(finishedAt);
+      setRenderLogs((prev) => [
+        { time: finishedAt, level: 'ok', text: 'Render pass complete' },
+        ...prev,
+      ]);
+      recordCheckpoint('Compile snapshot', files);
+      notify('Preview rendered successfully');
+    }, 320);
+  }, [activeFile, files, notify, recordCheckpoint]);
+
+  useEffect(() => {
+    if (!autoCompile || !storageReady) return;
+    const timer = window.setTimeout(() => {
+      if (balancedBraces(files['main.tex'] ?? '')) {
+        setCompileState('success');
+        setLastCompiled(nowTimeLabel());
+      }
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [autoCompile, files, storageReady]);
+
+  useEffect(() => {
+    const handleShortcut = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey)) return;
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        compile();
+      }
+      if (event.key.toLowerCase() === 'p') {
+        event.preventDefault();
+        setLeftOpen(true);
+        requestAnimationFrame(() => searchInputRef.current?.focus());
+      }
+      if (event.key.toLowerCase() === 's') {
+        event.preventDefault();
+        downloadFile(mainSource, `${projectName}.tex`, 'application/x-tex;charset=utf-8');
+        notify('Downloaded .tex source');
+      }
+    };
+    window.addEventListener('keydown', handleShortcut);
+    return () => window.removeEventListener('keydown', handleShortcut);
+  }, [compile, mainSource, notify, projectName]);
+
+  const selectFile = (filePath: string) => {
+    setActiveFile(filePath);
+    setOpenTabs((prev) => (prev.includes(filePath) ? prev : [...prev, filePath]));
+    setLeftOpen(false);
+  };
+
+  const closeTab = (filePath: string) => {
+    setOpenTabs((prev) => {
+      const next = prev.filter((item) => item !== filePath);
+      if (next.length === 0) return ['main.tex'];
+      if (activeFile === filePath) setActiveFile(next[next.length - 1]);
+      return next;
+    });
+  };
+
+  const updateSource = (next: string) => {
+    setFiles((previous) => ({ ...previous, [activeFile]: next }));
+    setCompileState('idle');
+  };
+
+  const updateCursorPosition = () => {
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    const before = textarea.value.slice(0, textarea.selectionStart);
+    const split = before.split('\n');
+    setCursorPos({ line: split.length, col: split[split.length - 1].length + 1 });
+  };
+
+  const syncEditorScroll = () => {
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    if (gutterRef.current) gutterRef.current.scrollTop = textarea.scrollTop;
+    if (highlightRef.current) {
+      highlightRef.current.scrollTop = textarea.scrollTop;
+      highlightRef.current.scrollLeft = textarea.scrollLeft;
+    }
+  };
+
+  const copySource = async () => {
+    notify((await copyTextToClipboard(currentSource)) ? 'Source copied to clipboard' : 'Could not copy source');
+  };
+
+  const copyShareLink = async () => {
+    const shareUrl = typeof window === 'undefined' ? '' : window.location.href;
+    notify((await copyTextToClipboard(shareUrl)) ? 'Workspace link copied' : 'Could not copy workspace link');
+  };
+
+  const downloadTex = () => {
+    downloadFile(mainSource, `${projectName}.tex`, 'application/x-tex;charset=utf-8');
+    notify('Downloaded .tex source');
+  };
+
+  const downloadZip = () => {
+    const zipBlob = createZipBlob(files);
+    downloadFile(zipBlob, `${projectName}.zip`, 'application/zip');
+    notify(`Downloaded ${projectName}.zip`);
+  };
+
+  const downloadPdf = async () => {
+    notify('Preparing PDF…');
+    const ok = await downloadCompiledPdf(previewHtml, projectName);
+    if (ok) notify('Downloaded compiled PDF');
+  };
+
+  const addFile = (event: React.FormEvent) => {
+    event.preventDefault();
+    const normalized = newFileName.trim().replace(/^\/+/, '') || 'notes.tex';
+    setFiles((previous) => ({ ...previous, [normalized]: previous[normalized] ?? '' }));
+    selectFile(normalized);
+    setNewFileOpen(false);
+    setNewFileName('notes.tex');
+    notify(`Created ${normalized}`);
+  };
+
+  const handleRenameSubmit = (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!renameTarget) return;
+    const nextPath = renameValue.trim().replace(/^\/+/, '');
+    if (!nextPath || nextPath === renameTarget) {
+      setRenameTarget(null);
+      return;
+    }
+    setFiles((prev) => {
+      const copy = { ...prev };
+      copy[nextPath] = copy[renameTarget] ?? '';
+      delete copy[renameTarget];
+      return copy;
+    });
+    setOpenTabs((prev) => prev.map((t) => (t === renameTarget ? nextPath : t)));
+    if (activeFile === renameTarget) setActiveFile(nextPath);
+    setRenameTarget(null);
+    notify(`Renamed to ${nextPath}`);
+  };
+
+  const deleteFile = (filePath: string) => {
+    if (filePath === 'main.tex') {
+      notify('main.tex cannot be deleted');
+      return;
+    }
+    setFiles((prev) => {
+      const copy = { ...prev };
+      delete copy[filePath];
+      return copy;
+    });
+    closeTab(filePath);
+    notify(`Deleted ${filePath}`);
+  };
+
+  const handleUploadFiles = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const selected = Array.from(event.target.files ?? []);
+    if (selected.length === 0) return;
+    const added: Record<string, string> = {};
+    for (const file of selected) {
+      added[file.name] = await file.text();
+    }
+    setFiles((prev) => ({ ...prev, ...added }));
+    const first = selected[0].name;
+    selectFile(first);
+    notify(`Imported ${selected.length} file${selected.length > 1 ? 's' : ''}`);
+    event.target.value = '';
+  };
+
+  const handleOpenOverleaf = () => {
+    const opened = openInOverleaf(mainSource, projectName);
+    if (opened) notify('Opening in Overleaf…');
+  };
+
+  const cycleZoom = () => {
+    const idx = ZOOM_LEVELS.indexOf(zoomPercent);
+    const next = ZOOM_LEVELS[(idx + 1) % ZOOM_LEVELS.length];
+    setZoomPercent(next);
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      /* ignore */
+    }
+    remoteLoadStartedRef.current = false;
+    setSignedInUser(null);
+    setRemoteLoaded(false);
+    setSyncConflict(null);
+    setSyncState('local');
+    notify('Signed out');
+  };
+
+  const compileLabel = compileState === 'compiling' ? 'Compiling' : 'Compile';
+
+  return (
+    <div className="workspace-app">
+      <header className="workspace-topbar">
+        <div className="workspace-brand-block">
+          <button type="button" className="mobile-icon-button" onClick={() => setLeftOpen(true)} aria-label="Open project files">
+            <Menu size={18} />
+          </button>
+          <div className="workspace-mark" aria-hidden="true"><span>∕</span><span>∕</span><span>∕</span></div>
+          <div className="workspace-brand">Open<span>leaf</span></div>
+          <div className="workspace-divider" />
+          <div className="workspace-project-title">
+            <input value={projectName} onChange={(event) => setProjectName(event.target.value)} aria-label="Project name" />
+            <SaveLocationPopover
+              projectName={projectName}
+              files={files}
+              signedInUser={signedInUser}
+              syncState={syncState}
+              onDownloadZip={downloadZip}
+              onSignOut={handleSignOut}
+              onNotify={notify}
+            />
+          </div>
+        </div>
+
+        <nav className="workspace-topnav" aria-label="Workspace navigation">
+          <button type="button" className={!historyOpen && !settingsOpen ? 'workspace-topnav-active' : ''} onClick={() => { setHistoryOpen(false); setSettingsOpen(false); }}>
+            <Code2 size={15} /> Editor
+          </button>
+          <button type="button" className={historyOpen ? 'workspace-topnav-active' : ''} onClick={() => setHistoryOpen(true)}>
+            <History size={15} /> History
+          </button>
+          <button type="button" className={settingsOpen ? 'workspace-topnav-active' : ''} onClick={() => setSettingsOpen(true)}>
+            <Settings2 size={15} /> Settings
+          </button>
+        </nav>
+
+        <div className="workspace-top-actions">
+          <button type="button" className="ghost-action" onClick={() => void copyShareLink()}>
+            <Share2 size={15} /> <span>Share</span>
+          </button>
+          <button type="button" className="compile-button" onClick={compile} disabled={compileState === 'compiling'}>
+            <Play size={14} fill="currentColor" /> {compileLabel}<ChevronDown size={14} />
+          </button>
+          {signedInUser ? (
+            <button type="button" className="avatar-button" aria-label="Sign out" onClick={handleSignOut}>
+              {(signedInUser.name || 'O').slice(0, 2).toUpperCase()}
+            </button>
+          ) : (
+            <a className="avatar-button" aria-label="Sign in to sync" href="/api/auth/login">Sign in</a>
+          )}
+        </div>
+      </header>
+
+      <div className="workspace-body">
+        {syncConflict && (
+          <div className="sync-conflict-banner">
+            <span>A synced project differs from this browser copy. Choose which version to keep.</span>
+            <div className="sync-conflict-actions">
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => {
+                  setFiles(syncConflict.files);
+                  setActiveFile(syncConflict.activeFile);
+                  setOpenTabs([syncConflict.activeFile]);
+                  setProjectName(syncConflict.projectName);
+                  setSyncConflict(null);
+                  notify('Using the synced project');
+                }}
+              >
+                Use synced copy
+              </button>
+              <button
+                type="button"
+                className="primary-button"
+                onClick={() => {
+                  setSyncConflict(null);
+                  notify('Keeping this browser copy and syncing it');
+                }}
+              >
+                Keep browser copy
+              </button>
+            </div>
+          </div>
+        )}
+
+        <aside className={`workspace-sidebar ${leftOpen ? 'workspace-sidebar-open' : ''}`}>
+          <div className="workspace-sidebar-head">
+            <h1>{projectName}</h1>
+            <div className="sidebar-head-actions">
+              <button type="button" className="mini-icon-button" onClick={() => uploadInputRef.current?.click()} aria-label="Upload files" title="Upload files">
+                <FileUp size={15} />
+              </button>
+              <button type="button" className="mini-icon-button" onClick={() => setNewFileOpen(true)} aria-label="Add file" title="New file">
+                <Plus size={15} />
+              </button>
+              <button type="button" className="mini-icon-button mobile-only" onClick={() => setLeftOpen(false)} aria-label="Close project files">
+                <X size={15} />
+              </button>
+              <input
+                ref={uploadInputRef}
+                type="file"
+                multiple
+                accept=".tex,.bib,.tikz,.md,.txt"
+                onChange={handleUploadFiles}
+                hidden
+              />
+            </div>
+          </div>
+
+          <div className="workspace-search">
+            <Search size={14} />
+            <input
+              ref={searchInputRef}
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              placeholder="Find in project"
+              aria-label="Find in project"
+            />
+            <span>⌘ P</span>
+          </div>
+
+          <div className="file-tree-label">
+            <span>Project files</span>
+            <button type="button" onClick={() => setNewFileOpen(true)}><Plus size={14} /> New</button>
+          </div>
+
+          <div className="workspace-file-tree">
+            {fileRows.map((row) => {
+              const isFolder = row.kind === 'folder';
+              const isExpanded = expanded[row.path] ?? true;
+              const parentPath = row.path.includes('/') ? row.path.split('/').slice(0, -1).join('/') : '';
+              if (row.depth > 0 && expanded[parentPath] === false) return null;
+              const isActive = row.path === activeFile;
+
+              return (
+                <div key={row.path} className={`workspace-file-row-wrap ${isActive ? 'workspace-file-active' : ''}`}>
+                  <button
+                    type="button"
+                    className="workspace-file-row"
+                    style={{ paddingLeft: `${12 + row.depth * 16}px` }}
+                    onClick={() => {
+                      if (isFolder) {
+                        setExpanded((previous) => ({ ...previous, [row.path]: !isExpanded }));
+                      } else {
+                        selectFile(row.path);
+                      }
+                    }}
+                  >
+                    {isFolder ? (isExpanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />) : <span className="tree-indent" />}
+                    {isFolder && (isExpanded ? <FolderOpen className="workspace-file-icon workspace-folder-icon" /> : <Folder className="workspace-file-icon workspace-folder-icon" />)}
+                    {!isFolder && fileIcon(row)}
+                    <span className="workspace-file-name">{row.label}</span>
+                  </button>
+                  {!isFolder && (
+                    <div className="file-row-actions">
+                      <button
+                        type="button"
+                        className="file-row-action-btn"
+                        aria-label={`Rename ${row.path}`}
+                        title="Rename"
+                        onClick={() => {
+                          setRenameTarget(row.path);
+                          setRenameValue(row.path);
+                        }}
+                      >
+                        <Pencil size={12} />
+                      </button>
+                      {row.path !== 'main.tex' && (
+                        <button
+                          type="button"
+                          className="file-row-action-btn is-danger"
+                          aria-label={`Delete ${row.path}`}
+                          title="Delete"
+                          onClick={() => deleteFile(row.path)}
+                        >
+                          <Trash2 size={12} />
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="workspace-sidebar-bottom">
+            <div className="sidebar-suite-links">
+              <Link className="sidebar-suite-link" href="/app/tools">Tools</Link>
+              <Link className="sidebar-suite-link" href="/app/slides">Slides</Link>
+              <Link className="sidebar-suite-link" href="/app/conversions">Library</Link>
+            </div>
+            <button type="button" className="sidebar-link" onClick={downloadZip}>
+              <Download size={15} /> Download .zip <span>Archive</span>
+            </button>
+            <button type="button" className="sidebar-link" onClick={() => notify('Shortcuts: ⌘ P search · ⌘ Enter compile · ⌘ S save .tex')}>
+              <Info size={15} /> Shortcuts <span>?</span>
+            </button>
+          </div>
+        </aside>
+
+        {leftOpen && <button type="button" className="workspace-mobile-scrim" onClick={() => setLeftOpen(false)} aria-label="Close project files" />}
+
+        <main className="workspace-main">
+          <div className="workspace-tabbar">
+            {openTabs.map((tabPath) => {
+              const isTabActive = tabPath === activeFile;
+              return (
+                <div key={tabPath} className={`workspace-tab-item ${isTabActive ? 'is-active' : ''}`}>
+                  <button
+                    type="button"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', border: 0, background: 'transparent', color: 'inherit', padding: '8px 0' }}
+                    onClick={() => setActiveFile(tabPath)}
+                  >
+                    <FileCode2 size={14} />
+                    <span>{tabPath}</span>
+                  </button>
+                  {openTabs.length > 1 && (
+                    <button
+                      type="button"
+                      className="workspace-tab-close"
+                      aria-label={`Close ${tabPath}`}
+                      onClick={() => closeTab(tabPath)}
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+            <button type="button" className="workspace-tab-add" onClick={() => setNewFileOpen(true)} aria-label="Create a new file">
+              <Plus size={15} />
+            </button>
+            <div className="workspace-tab-spacer" />
+            <button type="button" className="panel-toggle" onClick={() => setRightOpen((previous) => !previous)} title="Toggle project inspector" aria-label="Toggle project inspector">
+              <PanelRight size={15} />
+            </button>
+          </div>
+
+          <div className="workspace-toolbar">
+            <div className="workspace-breadcrumb">
+              <span>{projectName}</span>
+              <ChevronRight size={13} />
+              <strong>{activeFile}</strong>
+            </div>
+            <div className="workspace-toolbar-actions">
+              <div className="view-switcher" role="group" aria-label="Editor view">
+                <button type="button" className={viewMode === 'split' ? 'view-active' : ''} onClick={() => setViewMode('split')}>
+                  <PanelLeft size={14} /> Split
+                </button>
+                <button type="button" className={viewMode === 'code' ? 'view-active' : ''} onClick={() => setViewMode('code')}>
+                  <Code2 size={14} /> Code
+                </button>
+                <button type="button" className={viewMode === 'pdf' ? 'view-active' : ''} onClick={() => setViewMode('pdf')}>
+                  <FileText size={14} /> PDF
+                </button>
+              </div>
+              <button type="button" className="toolbar-icon" onClick={() => void copySource()} title="Copy source" aria-label="Copy source">
+                <Copy size={15} />
+              </button>
+              <button type="button" className="toolbar-icon" onClick={downloadTex} title="Download TeX" aria-label="Download TeX">
+                <ArrowDownToLine size={15} />
+              </button>
+            </div>
+          </div>
+
+          <div className="workspace-canvas" ref={workspaceRef} style={{ gridTemplateColumns: viewMode === 'split' ? `${editorPercent}% 6px 1fr` : viewMode === 'code' ? '1fr 0 0' : '0 0 1fr' }}>
+            {viewMode !== 'pdf' && (
+              <section className="editor-panel" aria-label="LaTeX source editor">
+                <div className="panel-topline">
+                  <div>
+                    <span className="panel-kicker">Source</span>
+                    <span className="panel-file-path">{activeFile}</span>
+                  </div>
+                  <div className="editor-topline-actions">
+                    <span className="language-pill">LaTeX</span>
+                    <button type="button" className="toolbar-icon small" onClick={() => setSettingsOpen(true)} aria-label="Editor settings">
+                      <Settings2 size={14} />
+                    </button>
+                  </div>
+                </div>
+                <div className="editor-wrap">
+                  <div className="editor-gutter" ref={gutterRef} style={{ fontSize: `${editorFontSize}px` }}>
+                    {lines.map((_, index) => (
+                      <div key={index} className={index + 1 === cursorPos.line ? 'line-number-active' : ''}>
+                        {index + 1}
+                      </div>
+                    ))}
+                  </div>
+                  <div className="editor-code-layer">
+                    <pre className="editor-highlight" ref={highlightRef} aria-hidden="true" style={{ fontSize: `${editorFontSize}px` }}>
+                      {lines.map((line, index) => (
+                        <React.Fragment key={index}>
+                          {highlightLatex(line)}
+                          {index < lines.length - 1 ? '\n' : ''}
+                        </React.Fragment>
+                      ))}
+                    </pre>
+                    <textarea
+                      ref={textareaRef}
+                      style={{ fontSize: `${editorFontSize}px` }}
+                      value={currentSource}
+                      onChange={(event) => {
+                        updateSource(event.target.value);
+                        updateCursorPosition();
+                      }}
+                      onClick={updateCursorPosition}
+                      onKeyUp={updateCursorPosition}
+                      onScroll={syncEditorScroll}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Tab') {
+                          event.preventDefault();
+                          const textarea = event.currentTarget;
+                          const start = textarea.selectionStart;
+                          const end = textarea.selectionEnd;
+                          updateSource(`${currentSource.slice(0, start)}  ${currentSource.slice(end)}`);
+                          requestAnimationFrame(() => {
+                            textarea.selectionStart = start + 2;
+                            textarea.selectionEnd = start + 2;
+                            updateCursorPosition();
+                          });
+                        }
+                      }}
+                      spellCheck={false}
+                      wrap="off"
+                      aria-label="LaTeX source"
+                    />
+                  </div>
+                </div>
+                <div className="editor-statusline">
+                  <span><Circle size={8} fill="currentColor" /> UTF-8</span>
+                  <span>LF</span>
+                  <span>Ln {cursorPos.line}, Col {cursorPos.col}</span>
+                  <span className="editor-status-spacer" />
+                  <span className={sourceIsValid ? 'valid-text' : 'error-text'}>
+                    {sourceIsValid ? 'No syntax issues' : 'Unbalanced braces'}
+                  </span>
+                </div>
+              </section>
+            )}
+
+            {viewMode === 'split' && (
+              <button type="button" className="workspace-resizer" onPointerDown={() => { resizingRef.current = true; }} aria-label="Resize editor and PDF preview">
+                <span />
+              </button>
+            )}
+
+            {viewMode !== 'code' && (
+              <section className="preview-panel" aria-label="Live document preview">
+                <div className="preview-toolbar">
+                  <div className="preview-title">
+                    <div className="pdf-icon"><FileText size={15} /></div>
+                    <div>
+                      <strong>Live PDF preview</strong>
+                      <span>
+                        {compileState === 'compiling'
+                          ? 'Rendering document…'
+                          : compileState === 'success'
+                            ? `Last rendered ${lastCompiled}`
+                            : 'Updates from main.tex live'}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="preview-actions">
+                    <button type="button" className="toolbar-icon small" onClick={cycleZoom} title="Cycle preview zoom">
+                      <span className="zoom-label">{zoomPercent}%</span>
+                    </button>
+                    <button type="button" className="toolbar-icon small" onClick={downloadPdf} title="Download rendered PDF" aria-label="Download rendered PDF">
+                      <Download size={14} />
+                    </button>
+                    <button type="button" className="toolbar-icon small" onClick={handleOpenOverleaf} title="Open in Overleaf" aria-label="Open in Overleaf">
+                      <Upload size={14} />
+                    </button>
+                  </div>
+                </div>
+                <div className="pdf-stage">
+                  <article className="pdf-sheet" style={{ transform: `scale(${zoomPercent / 100})` }}>
+                    <div className="pdf-sheet-label">Openleaf preview</div>
+                    <div className="latex-compiled-doc" dangerouslySetInnerHTML={{ __html: previewHtml }} />
+                  </article>
+                </div>
+              </section>
+            )}
+          </div>
+        </main>
+
+        {rightOpen && (
+          <aside className="workspace-inspector">
+            <div className="inspector-head">
+              <h2>Project details</h2>
+              <button type="button" className="mini-icon-button" onClick={() => setRightOpen(false)} aria-label="Close inspector">
+                <X size={15} />
+              </button>
+            </div>
+            <div className="inspector-section">
+              <span className="inspector-label">Render status</span>
+              <div className={`build-card build-${compileState}`}>
+                <div className="build-card-icon">
+                  {compileState === 'compiling' ? <span className="compile-spinner" /> : compileState === 'error' ? <AlertTriangle size={16} /> : <Check size={16} />}
+                </div>
+                <div>
+                  <strong>
+                    {compileState === 'compiling'
+                      ? 'Rendering project'
+                      : compileState === 'error'
+                        ? 'Render failed'
+                        : compileState === 'success'
+                          ? 'Preview rendered'
+                          : 'Ready to render'}
+                  </strong>
+                  <span>
+                    {compileState === 'error'
+                      ? 'Unbalanced braces in main.tex'
+                      : compileState === 'success'
+                        ? `Rendered at ${lastCompiled}`
+                        : 'Run compile to check source'}
+                  </span>
+                </div>
+                <button type="button" onClick={compile} aria-label="Run render">
+                  <Play size={13} fill="currentColor" />
+                </button>
+              </div>
+            </div>
+            <div className="inspector-section">
+              <span className="inspector-label">Document</span>
+              <div className="detail-row"><span>Renderer</span><strong>KaTeX preview</strong></div>
+              <div className="detail-row"><span>Theorem style</span><strong>{latexStyle}</strong></div>
+              <div className="detail-row"><span>Files</span><strong>{Object.keys(files).length} files</strong></div>
+            </div>
+            <div className="inspector-section">
+              <span className="inspector-label">Quick actions</span>
+              <button type="button" className="inspector-action" onClick={downloadTex}>
+                <Download size={15} />
+                <span><strong>Download .tex</strong><small>Save source</small></span>
+                <ChevronRight size={14} />
+              </button>
+              <button type="button" className="inspector-action" onClick={downloadZip}>
+                <Archive size={15} />
+                <span><strong>Download .zip</strong><small>Full project</small></span>
+                <ChevronRight size={14} />
+              </button>
+              <button type="button" className="inspector-action" onClick={downloadPdf}>
+                <FileText size={15} />
+                <span><strong>Export PDF</strong><small>Print snapshot</small></span>
+                <ChevronRight size={14} />
+              </button>
+              <button type="button" className="inspector-action" onClick={handleOpenOverleaf}>
+                <Share2 size={15} />
+                <span><strong>Open in Overleaf</strong><small>Cloud editor</small></span>
+                <ChevronRight size={14} />
+              </button>
+            </div>
+            <div className="inspector-section compile-log">
+              <span className="inspector-label">Render log</span>
+              {renderLogs.slice(0, 5).map((entry, idx) => (
+                <div key={idx} className="log-line">
+                  <span className="log-time">{entry.time}</span>
+                  <span className={entry.level === 'ok' ? 'log-ok' : entry.level === 'err' ? 'log-err' : 'log-info'}>
+                    {entry.level === 'ok' ? '✓' : entry.level === 'err' ? '!' : 'i'}
+                  </span>
+                  <span>{entry.text}</span>
+                </div>
+              ))}
+            </div>
+            <div className="inspector-footer">
+              <TerminalSquare size={15} />
+              <span>KaTeX 0.16</span>
+              <span>Local preview</span>
+            </div>
+          </aside>
+        )}
+      </div>
+
+      <footer className="workspace-statusbar">
+        <div>
+          <span className="status-branch"><GitBranch size={13} /> main</span>
+          <span>{signedInUser ? 'Account sync on' : 'Local browser'}</span>
+        </div>
+        <div>
+          <span className={compileState === 'error' ? 'status-error' : compileState === 'idle' ? 'status-warning' : 'status-success'}>
+            <Circle size={8} fill="currentColor" />
+            {compileState === 'error'
+              ? 'Render failed'
+              : compileState === 'compiling'
+                ? 'Rendering…'
+                : hasUnsavedChanges
+                  ? 'Unsaved edits'
+                  : 'All changes rendered'}
+          </span>
+          <span>⌘ Enter to render</span>
+        </div>
+      </footer>
+
+      {toast && <div className="workspace-toast" role="status"><Check size={14} /> {toast}</div>}
+
+      {newFileOpen && (
+        <div className="modal-scrim" onClick={() => setNewFileOpen(false)}>
+          <form className="new-file-modal" onSubmit={addFile} onClick={(event) => event.stopPropagation()}>
+            <div className="new-file-head">
+              <h2>Create a new file</h2>
+              <button type="button" className="mini-icon-button" onClick={() => setNewFileOpen(false)} aria-label="Close">
+                <X size={16} />
+              </button>
+            </div>
+            <label htmlFor="new-file-name">File path</label>
+            <div className="new-file-input">
+              <FileCode2 size={16} />
+              <input id="new-file-name" autoFocus value={newFileName} onChange={(event) => setNewFileName(event.target.value)} />
+            </div>
+            <p>Use a path like <code>sections/methods.tex</code> to create folders as you go.</p>
+            <div className="new-file-actions">
+              <button type="button" className="secondary-button" onClick={() => setNewFileOpen(false)}>Cancel</button>
+              <button type="submit" className="primary-button"><Plus size={14} /> Create file</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {renameTarget && (
+        <div className="modal-scrim" onClick={() => setRenameTarget(null)}>
+          <form className="new-file-modal" onSubmit={handleRenameSubmit} onClick={(event) => event.stopPropagation()}>
+            <div className="new-file-head">
+              <h2>Rename file</h2>
+              <button type="button" className="mini-icon-button" onClick={() => setRenameTarget(null)} aria-label="Close">
+                <X size={16} />
+              </button>
+            </div>
+            <label htmlFor="rename-file-name">New path</label>
+            <div className="new-file-input">
+              <FileCode2 size={16} />
+              <input id="rename-file-name" autoFocus value={renameValue} onChange={(event) => setRenameValue(event.target.value)} />
+            </div>
+            <p>Renaming updates open tabs and preserves file contents.</p>
+            <div className="new-file-actions">
+              <button type="button" className="secondary-button" onClick={() => setRenameTarget(null)}>Cancel</button>
+              <button type="submit" className="primary-button">Rename</button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {historyOpen && (
+        <div className="modal-scrim" onClick={() => setHistoryOpen(false)}>
+          <div className="new-file-modal" onClick={(event) => event.stopPropagation()}>
+            <div className="new-file-head">
+              <h2>Version history</h2>
+              <button type="button" className="mini-icon-button" onClick={() => setHistoryOpen(false)} aria-label="Close">
+                <X size={16} />
+              </button>
+            </div>
+            <div className="history-list">
+              {historyEntries.length === 0 ? (
+                <p>No checkpoints yet. Compile or save a checkpoint to record a snapshot.</p>
+              ) : (
+                historyEntries.map((entry) => (
+                  <div key={entry.id} className="history-row">
+                    <div>
+                      <strong>{entry.label}</strong>
+                      <span>{entry.savedAt} · {Object.keys(entry.files).length} files</span>
+                    </div>
+                    <button
+                      type="button"
+                      className="secondary-button"
+                      onClick={() => {
+                        setFiles(entry.files);
+                        setProjectName(entry.projectName);
+                        if (entry.activeFile in entry.files) setActiveFile(entry.activeFile);
+                        setHistoryOpen(false);
+                        notify(`Restored snapshot from ${entry.savedAt}`);
+                      }}
+                    >
+                      <RotateCcw size={13} /> Restore
+                    </button>
+                  </div>
+                ))
+              )}
+            </div>
+            <div className="new-file-actions">
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => {
+                  recordCheckpoint('Manual checkpoint', files);
+                  notify('Saved checkpoint');
+                }}
+              >
+                <Plus size={14} /> Save checkpoint
+              </button>
+              <button type="button" className="primary-button" onClick={() => setHistoryOpen(false)}>Done</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {settingsOpen && (
+        <div className="modal-scrim" onClick={() => setSettingsOpen(false)}>
+          <div className="new-file-modal" onClick={(event) => event.stopPropagation()}>
+            <div className="new-file-head">
+              <h2>Project settings</h2>
+              <button type="button" className="mini-icon-button" onClick={() => setSettingsOpen(false)} aria-label="Close">
+                <X size={16} />
+              </button>
+            </div>
+            <div className="settings-grid">
+              <label className="settings-field">
+                <span>Theorem style</span>
+                <select
+                  className="settings-select"
+                  value={latexStyle}
+                  onChange={(e) => setLatexStyle(e.target.value as LatexThemeStyle)}
+                >
+                  <option value="classic">Classic</option>
+                  <option value="tagged">Tagged</option>
+                  <option value="boxed">Boxed</option>
+                </select>
+              </label>
+              <label className="settings-field">
+                <span>Editor font size</span>
+                <select
+                  className="settings-select"
+                  value={editorFontSize}
+                  onChange={(e) => setEditorFontSize(Number(e.target.value) as 12 | 13 | 14)}
+                >
+                  <option value={12}>12 px</option>
+                  <option value={13}>13 px</option>
+                  <option value={14}>14 px</option>
+                </select>
+              </label>
+              <label className="settings-field">
+                <span>Auto-compile on edit</span>
+                <input
+                  type="checkbox"
+                  checked={autoCompile}
+                  onChange={(e) => setAutoCompile(e.target.checked)}
+                />
+              </label>
+            </div>
+            <div className="new-file-actions">
+              <Link className="secondary-button" href="/app/settings">All preferences</Link>
+              <button type="button" className="primary-button" onClick={() => setSettingsOpen(false)}>Done</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
