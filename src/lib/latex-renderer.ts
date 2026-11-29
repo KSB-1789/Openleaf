@@ -1,4 +1,5 @@
 import katex from 'katex';
+import { renderMarkdownToHtml } from '@/lib/markdown-latex';
 import type { LatexThemeStyle } from '@/types/mathwrite';
 
 export interface BeamerSlide {
@@ -820,13 +821,21 @@ function stripCommandWithBraceArg(src: string, command: string): string {
 
 export function renderLatexDocument(
   latex: string,
-  options?: { latexStyle?: LatexThemeStyle }
+  options?: { latexStyle?: LatexThemeStyle; files?: Record<string, string> }
 ): string {
   const latexStyle: LatexThemeStyle = options?.latexStyle ?? 'standard';
+  const projectFiles = options?.files;
   const stripped = stripComments(latex || '');
   if (!stripped.trim()) {
     return '<p class="text-sm italic text-slate-400">No LaTeX content to preview yet.</p>';
   }
+
+  const mdPkgMatch = /\\usepackage(?:\[([^\]]*)\])?\{markdown\}/.exec(stripped);
+  const mdOptsText = mdPkgMatch?.[1] ?? '';
+  const mdOptions = {
+    smartEllipses: mdOptsText ? /smartEllipses/i.test(mdOptsText) : true,
+    hashEnumerators: mdOptsText ? /hashEnumerators/i.test(mdOptsText) : true,
+  };
 
   const title = extractCommandArg(stripped, 'title');
   const author = extractCommandArg(stripped, 'author');
@@ -835,6 +844,27 @@ export function renderLatexDocument(
   // Extract body inside \begin{document}...\end{document} if present
   const docMatch = /\\begin\{document\}([\s\S]*?)\\end\{document\}/.exec(stripped);
   let body = docMatch ? docMatch[1] : stripped;
+
+  const mdBlocks: string[] = [];
+  body = body.replace(/\\begin\{markdown\}([\s\S]*?)\\end\{markdown\}/g, (_m, mdSrc: string) => {
+    const idx = mdBlocks.length;
+    mdBlocks.push(renderMarkdownToHtml(mdSrc, mdOptions));
+    return `\n\n@@MDBLOCK${idx}@@\n\n`;
+  });
+
+  body = body.replace(/\\markdownInput\{([^}]+)\}/g, (_m, filePath: string) => {
+    const idx = mdBlocks.length;
+    const cleanPath = filePath.trim().replace(/^\.\//, '');
+    const mdContent = projectFiles?.[cleanPath] ?? projectFiles?.[filePath.trim()];
+    if (typeof mdContent === 'string') {
+      mdBlocks.push(renderMarkdownToHtml(mdContent, mdOptions));
+    } else {
+      mdBlocks.push(
+        `<p style="color:#64748b;font-size:12px;">[markdownInput: <code>${escapeHtml(cleanPath)}</code> not found in project]</p>`
+      );
+    }
+    return `\n\n@@MDBLOCK${idx}@@\n\n`;
+  });
 
   // Strip preamble commands when no \begin{document} was supplied
   if (!docMatch) {
@@ -850,7 +880,10 @@ export function renderLatexDocument(
     body = stripCommandWithBraceArg(body, 'date');
   }
 
-  const renderedBody = renderDocumentBody(body, latexStyle, { title, author, date });
+  let renderedBody = renderDocumentBody(body, latexStyle, { title, author, date });
+  if (mdBlocks.length > 0) {
+    renderedBody = renderedBody.replace(/(?:<p>)?@@MDBLOCK(\d+)@@(?:<\/p>)?/g, (_m, idx) => mdBlocks[Number(idx)] ?? '');
+  }
   return `<article class="latex-compiled-doc">${renderedBody}</article>`;
 }
 

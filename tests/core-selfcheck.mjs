@@ -153,6 +153,23 @@ async function run() {
   );
   assert.ok(!stripped.includes('\\maketitle'));
   assert.ok(stripped.includes('x^2+y^2=1'));
+  const { markdownToLatex, latexToMarkdown, looksLikeMarkdown } = loadTsModule('@/lib/markdown-latex.ts');
+  assert.equal(looksLikeMarkdown('# 1. Intro\n\n- **Item** one'), true);
+  const convertedTex = markdownToLatex('# 1. Intro\n\n- **Item** with $x^2$');
+  assert.ok(convertedTex.includes('\\section{Intro}'));
+  assert.ok(convertedTex.includes('\\textbf{Item}'));
+  assert.ok(convertedTex.includes('$x^2$'));
+  const exportedMd = latexToMarkdown('\\section{Results}\n\\textbf{Done}.');
+  assert.ok(exportedMd.includes('## Results'));
+  assert.ok(exportedMd.includes('**Done**'));
+
+  const mdHtml = renderLatexDocument(
+    '\\usepackage[smartEllipses,hashEnumerators]{markdown}\n\\begin{document}\n\\begin{markdown}\n## Inline\n#. First...\n\\end{markdown}\n\\markdownInput{notes.md}\n\\end{document}',
+    { files: { 'notes.md': 'External **Markdown** note.' } }
+  );
+  assert.ok(mdHtml.includes('Inline'));
+  assert.ok(mdHtml.includes('<strong>Markdown</strong>'));
+
   console.log('ALL OPENLEAF SELF-CHECKS PASSED');
 }
 

@@ -17,6 +17,7 @@ import {
   FileText,
   FileUp,
   Folder,
+  FolderKanban,
   FolderOpen,
   GitBranch,
   History,
@@ -37,9 +38,16 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import InsertPopover from '@/components/app/InsertPopover';
+import ProjectsPanelModal, {
+  PROJECT_TEMPLATES,
+  type ProjectTemplateId,
+  type WorkspaceProject,
+} from '@/components/app/ProjectsPanelModal';
 import SaveLocationPopover, { type SignedInUser, type SyncState } from '@/components/app/SaveLocationPopover';
 import { copyTextToClipboard, downloadCompiledPdf, downloadFile, openInOverleaf } from '@/lib/exporters';
 import { renderLatexDocument } from '@/lib/latex-renderer';
+import { latexToMarkdown, looksLikeMarkdown, markdownToLatex, renderMarkdownToHtml } from '@/lib/markdown-latex';
 import { createZipBlob } from '@/lib/zip';
 import type { LatexThemeStyle } from '@/types/mathwrite';
 
@@ -135,6 +143,7 @@ type LogEntry = {
 const FILE_PRIORITY = ['main.tex', 'references.bib', 'sections/overview.tex', 'assets/diagram.tikz', 'README.md'];
 const ZOOM_LEVELS = [75, 90, 100, 115, 125] as const;
 const HISTORY_STORAGE_KEY = 'openleaf-history:v1';
+const PROJECTS_STORAGE_KEY = 'openleaf-projects:v1';
 
 function nowTimeLabel(): string {
   const d = new Date();
@@ -210,6 +219,17 @@ function balancedBraces(source: string) {
 }
 
 export default function OverleafWorkspacePage() {
+  const [projects, setProjects] = useState<WorkspaceProject[]>([
+    {
+      id: 'research-notes',
+      name: 'research-notes',
+      files: INITIAL_FILES,
+      activeFile: 'main.tex',
+      updatedAt: new Date().toISOString(),
+    },
+  ]);
+  const [activeProjectId, setActiveProjectId] = useState('research-notes');
+  const [projectsOpen, setProjectsOpen] = useState(false);
   const [files, setFiles] = useState(INITIAL_FILES);
   const [activeFile, setActiveFile] = useState('main.tex');
   const [openTabs, setOpenTabs] = useState<string[]>(['main.tex']);
@@ -232,8 +252,9 @@ export default function OverleafWorkspacePage() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [historyEntries, setHistoryEntries] = useState<HistoryEntry[]>([]);
   const [latexStyle, setLatexStyle] = useState<LatexThemeStyle>('tagged');
-  const [editorFontSize, setEditorFontSize] = useState<12 | 13 | 14>(12);
+  const [editorFontSize, setEditorFontSize] = useState<12 | 13 | 14>(13);
   const [autoCompile, setAutoCompile] = useState(false);
+  const [pasteMarkdownAsLatex, setPasteMarkdownAsLatex] = useState(true);
   const [zoomPercent, setZoomPercent] = useState<(typeof ZOOM_LEVELS)[number]>(100);
   const [cursorPos, setCursorPos] = useState({ line: 1, col: 1 });
   const [renderLogs, setRenderLogs] = useState<LogEntry[]>([
@@ -261,9 +282,13 @@ export default function OverleafWorkspacePage() {
   const currentSource = files[activeFile] ?? '';
   const lines = useMemo(() => currentSource.split('\n'), [currentSource]);
   const mainSource = files['main.tex'] ?? INITIAL_LATEX;
+  const isViewingMarkdown = activeFile.endsWith('.md');
   const previewHtml = useMemo(
-    () => renderLatexDocument(mainSource, { latexStyle }),
-    [mainSource, latexStyle]
+    () =>
+      isViewingMarkdown
+        ? `<article class="latex-compiled-doc">${renderMarkdownToHtml(currentSource)}</article>`
+        : renderLatexDocument(mainSource, { latexStyle, files }),
+    [currentSource, files, isViewingMarkdown, latexStyle, mainSource]
   );
   const fileRows = useMemo(() => buildFileRows(files, searchQuery), [files, searchQuery]);
   const sourceIsValid = balancedBraces(currentSource);
@@ -287,17 +312,39 @@ export default function OverleafWorkspacePage() {
 
   useEffect(() => {
     try {
-      const stored = window.localStorage.getItem('openleaf-workspace:v1');
-      if (stored) {
-        const parsed = JSON.parse(stored) as { files?: Record<string, string>; activeFile?: string; projectName?: string };
-        if (parsed.files && typeof parsed.files === 'object') {
-          setFiles(parsed.files);
-          if (parsed.activeFile && parsed.activeFile in parsed.files) {
-            setActiveFile(parsed.activeFile);
-            setOpenTabs([parsed.activeFile]);
+      const storedProjects = window.localStorage.getItem(PROJECTS_STORAGE_KEY);
+      if (storedProjects) {
+        const parsed = JSON.parse(storedProjects) as { activeProjectId?: string; projects?: WorkspaceProject[] };
+        if (Array.isArray(parsed.projects) && parsed.projects.length > 0) {
+          setProjects(parsed.projects);
+          const target = parsed.projects.find((p) => p.id === parsed.activeProjectId) ?? parsed.projects[0];
+          setActiveProjectId(target.id);
+          setFiles(target.files);
+          setProjectName(target.name);
+          const validActive = target.activeFile in target.files ? target.activeFile : Object.keys(target.files)[0] || 'main.tex';
+          setActiveFile(validActive);
+          setOpenTabs([validActive]);
+        }
+      } else {
+        const legacy = window.localStorage.getItem('openleaf-workspace:v1');
+        if (legacy) {
+          const parsed = JSON.parse(legacy) as { files?: Record<string, string>; activeFile?: string; projectName?: string };
+          if (parsed.files && typeof parsed.files === 'object') {
+            const migrated: WorkspaceProject = {
+              id: 'research-notes',
+              name: parsed.projectName || 'research-notes',
+              files: parsed.files,
+              activeFile: parsed.activeFile && parsed.activeFile in parsed.files ? parsed.activeFile : 'main.tex',
+              updatedAt: new Date().toISOString(),
+            };
+            setProjects([migrated]);
+            setActiveProjectId(migrated.id);
+            setFiles(migrated.files);
+            setProjectName(migrated.name);
+            setActiveFile(migrated.activeFile);
+            setOpenTabs([migrated.activeFile]);
           }
         }
-        if (parsed.projectName && typeof parsed.projectName === 'string') setProjectName(parsed.projectName);
       }
       const storedHistory = window.localStorage.getItem(HISTORY_STORAGE_KEY);
       if (storedHistory) {
@@ -305,19 +352,28 @@ export default function OverleafWorkspacePage() {
         if (Array.isArray(parsedHistory)) setHistoryEntries(parsedHistory);
       }
     } catch {
-      try { window.localStorage.removeItem('openleaf-workspace:v1'); } catch { /* Storage unavailable */ }
+      try { window.localStorage.removeItem(PROJECTS_STORAGE_KEY); } catch { /* Storage unavailable */ }
     }
     setStorageReady(true);
   }, []);
 
   useEffect(() => {
     if (!storageReady) return;
-    try {
-      window.localStorage.setItem('openleaf-workspace:v1', JSON.stringify({ files, activeFile, projectName }));
-    } catch {
-      notify('Browser storage is full; download a .zip backup.');
-    }
-  }, [files, activeFile, projectName, storageReady, notify]);
+    setProjects((prev) => {
+      const updatedAt = new Date().toISOString();
+      const exists = prev.some((p) => p.id === activeProjectId);
+      const nextList = exists
+        ? prev.map((p) => (p.id === activeProjectId ? { ...p, name: projectName, files, activeFile, updatedAt } : p))
+        : [{ id: activeProjectId, name: projectName, files, activeFile, updatedAt }, ...prev];
+      try {
+        window.localStorage.setItem(PROJECTS_STORAGE_KEY, JSON.stringify({ activeProjectId, projects: nextList }));
+        window.localStorage.setItem('openleaf-workspace:v1', JSON.stringify({ files, activeFile, projectName }));
+      } catch {
+        notify('Browser storage is full; download a .zip backup.');
+      }
+      return nextList;
+    });
+  }, [files, activeFile, projectName, activeProjectId, storageReady, notify]);
 
   useEffect(() => {
     if (!storageReady) return;
@@ -517,6 +573,23 @@ export default function OverleafWorkspacePage() {
     setCompileState('idle');
   };
 
+  const insertAtCursor = (snippet: string) => {
+    const textarea = textareaRef.current;
+    if (!textarea) {
+      updateSource(`${currentSource}\n${snippet}`);
+      return;
+    }
+    const start = textarea.selectionStart ?? currentSource.length;
+    const end = textarea.selectionEnd ?? currentSource.length;
+    updateSource(`${currentSource.slice(0, start)}${snippet}${currentSource.slice(end)}`);
+    requestAnimationFrame(() => {
+      textarea.focus();
+      textarea.selectionStart = start + snippet.length;
+      textarea.selectionEnd = start + snippet.length;
+      updateCursorPosition();
+    });
+  };
+
   const updateCursorPosition = () => {
     const textarea = textareaRef.current;
     if (!textarea) return;
@@ -547,6 +620,76 @@ export default function OverleafWorkspacePage() {
   const downloadTex = () => {
     downloadFile(mainSource, `${projectName}.tex`, 'application/x-tex;charset=utf-8');
     notify('Downloaded .tex source');
+  };
+
+  const downloadMd = () => {
+    const md = isViewingMarkdown ? currentSource : latexToMarkdown(mainSource);
+    downloadFile(md, `${projectName}.md`, 'text/plain;charset=utf-8');
+    notify('Exported .md file');
+  };
+
+  const selectProject = (id: string) => {
+    const target = projects.find((p) => p.id === id);
+    if (!target) return;
+    setActiveProjectId(target.id);
+    setProjectName(target.name);
+    setFiles(target.files);
+    const nextActive = target.activeFile in target.files ? target.activeFile : Object.keys(target.files)[0] || 'main.tex';
+    setActiveFile(nextActive);
+    setOpenTabs([nextActive]);
+    setCompileState('idle');
+    notify(`Switched to ${target.name}`);
+  };
+
+  const createProject = (name: string, templateId: ProjectTemplateId) => {
+    const tpl = PROJECT_TEMPLATES[templateId];
+    const id = `${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'project'}-${Date.now().toString(36)}`;
+    const nextProject: WorkspaceProject = {
+      id,
+      name,
+      files: { ...tpl.files },
+      activeFile: tpl.activeFile,
+      updatedAt: new Date().toISOString(),
+    };
+    setProjects((prev) => [nextProject, ...prev]);
+    setActiveProjectId(id);
+    setProjectName(name);
+    setFiles(nextProject.files);
+    setActiveFile(tpl.activeFile);
+    setOpenTabs([tpl.activeFile]);
+    setCompileState('idle');
+    notify(`Created project ${name}`);
+  };
+
+  const duplicateProject = (id: string) => {
+    const source = projects.find((p) => p.id === id);
+    if (!source) return;
+    const copyId = `${source.id}-copy-${Date.now().toString(36)}`;
+    const copyName = `${source.name}-copy`;
+    const copy: WorkspaceProject = {
+      id: copyId,
+      name: copyName,
+      files: { ...source.files },
+      activeFile: source.activeFile,
+      updatedAt: new Date().toISOString(),
+    };
+    setProjects((prev) => [copy, ...prev]);
+    notify(`Duplicated ${source.name}`);
+  };
+
+  const deleteProject = (id: string) => {
+    if (projects.length <= 1) return;
+    const remaining = projects.filter((p) => p.id !== id);
+    setProjects(remaining);
+    if (activeProjectId === id && remaining[0]) {
+      const next = remaining[0];
+      setActiveProjectId(next.id);
+      setProjectName(next.name);
+      setFiles(next.files);
+      setActiveFile(next.activeFile);
+      setOpenTabs([next.activeFile]);
+    }
+    notify('Deleted project');
   };
 
   const downloadZip = () => {
@@ -673,7 +816,10 @@ export default function OverleafWorkspacePage() {
         </div>
 
         <nav className="workspace-topnav" aria-label="Workspace navigation">
-          <button type="button" className={!historyOpen && !settingsOpen ? 'workspace-topnav-active' : ''} onClick={() => { setHistoryOpen(false); setSettingsOpen(false); }}>
+          <button type="button" className={projectsOpen ? 'workspace-topnav-active' : ''} onClick={() => setProjectsOpen(true)}>
+            <FolderKanban size={15} /> Projects
+          </button>
+          <button type="button" className={!projectsOpen && !historyOpen && !settingsOpen ? 'workspace-topnav-active' : ''} onClick={() => { setProjectsOpen(false); setHistoryOpen(false); setSettingsOpen(false); }}>
             <Code2 size={15} /> Editor
           </button>
           <button type="button" className={historyOpen ? 'workspace-topnav-active' : ''} onClick={() => setHistoryOpen(true)}>
@@ -736,7 +882,10 @@ export default function OverleafWorkspacePage() {
 
         <aside className={`workspace-sidebar ${leftOpen ? 'workspace-sidebar-open' : ''}`}>
           <div className="workspace-sidebar-head">
-            <h1>{projectName}</h1>
+            <button type="button" className="sidebar-projects-trigger" onClick={() => setProjectsOpen(true)}>
+              <FolderKanban size={15} />
+              <span>{projectName}</span>
+            </button>
             <div className="sidebar-head-actions">
               <button type="button" className="mini-icon-button" onClick={() => uploadInputRef.current?.click()} aria-label="Upload files" title="Upload files">
                 <FileUp size={15} />
@@ -883,6 +1032,7 @@ export default function OverleafWorkspacePage() {
             </button>
             <div className="workspace-tab-spacer" />
             <div className="workspace-toolbar-actions">
+              <InsertPopover files={files} onInsert={insertAtCursor} />
               <div className="view-switcher" role="group" aria-label="Editor view">
                 <button type="button" className={viewMode === 'split' ? 'view-active' : ''} onClick={() => setViewMode('split')}>
                   <PanelLeft size={14} /> Split
@@ -933,6 +1083,23 @@ export default function OverleafWorkspacePage() {
                       onChange={(event) => {
                         updateSource(event.target.value);
                         updateCursorPosition();
+                      }}
+                      onPaste={(event) => {
+                        if (!pasteMarkdownAsLatex || isViewingMarkdown) return;
+                        const pasted = event.clipboardData.getData('text/plain');
+                        if (!looksLikeMarkdown(pasted)) return;
+                        event.preventDefault();
+                        const converted = markdownToLatex(pasted, { stripHeadingNumbers: true });
+                        const textarea = event.currentTarget;
+                        const start = textarea.selectionStart;
+                        const end = textarea.selectionEnd;
+                        updateSource(`${currentSource.slice(0, start)}${converted}${currentSource.slice(end)}`);
+                        requestAnimationFrame(() => {
+                          textarea.selectionStart = start + converted.length;
+                          textarea.selectionEnd = start + converted.length;
+                          updateCursorPosition();
+                        });
+                        notify('Converted pasted Markdown to LaTeX');
                       }}
                       onClick={updateCursorPosition}
                       onKeyUp={updateCursorPosition}
@@ -1070,6 +1237,11 @@ export default function OverleafWorkspacePage() {
               <button type="button" className="inspector-action" onClick={downloadTex}>
                 <Download size={15} />
                 <span><strong>Download .tex</strong><small>Save source</small></span>
+                <ChevronRight size={14} />
+              </button>
+              <button type="button" className="inspector-action" onClick={downloadMd}>
+                <FileText size={15} />
+                <span><strong>Export .md</strong><small>Pandoc-style Markdown</small></span>
                 <ChevronRight size={14} />
               </button>
               <button type="button" className="inspector-action" onClick={downloadZip}>
@@ -1267,19 +1439,33 @@ export default function OverleafWorkspacePage() {
                       <strong>{entry.label}</strong>
                       <span>{entry.savedAt} · {Object.keys(entry.files).length} files</span>
                     </div>
-                    <button
-                      type="button"
-                      className="secondary-button"
-                      onClick={() => {
-                        setFiles(entry.files);
-                        setProjectName(entry.projectName);
-                        if (entry.activeFile in entry.files) setActiveFile(entry.activeFile);
-                        setHistoryOpen(false);
-                        notify(`Restored snapshot from ${entry.savedAt}`);
-                      }}
-                    >
-                      <RotateCcw size={13} /> Restore
-                    </button>
+                    <div className="project-row-actions">
+                      <button
+                        type="button"
+                        className="secondary-button"
+                        aria-label={`Download ${entry.savedAt} snapshot`}
+                        onClick={() => {
+                          const tex = entry.files['main.tex'] ?? '';
+                          downloadFile(tex, `${entry.projectName}-${entry.savedAt.replace(/:/g, '-')}.tex`, 'application/x-tex;charset=utf-8');
+                          notify(`Downloaded snapshot from ${entry.savedAt}`);
+                        }}
+                      >
+                        <Download size={13} />
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary-button"
+                        onClick={() => {
+                          setFiles(entry.files);
+                          setProjectName(entry.projectName);
+                          if (entry.activeFile in entry.files) setActiveFile(entry.activeFile);
+                          setHistoryOpen(false);
+                          notify(`Restored snapshot from ${entry.savedAt}`);
+                        }}
+                      >
+                        <RotateCcw size={13} /> Restore
+                      </button>
+                    </div>
                   </div>
                 ))
               )}
@@ -1343,6 +1529,14 @@ export default function OverleafWorkspacePage() {
                   onChange={(e) => setAutoCompile(e.target.checked)}
                 />
               </label>
+              <label className="settings-field">
+                <span>Convert pasted Markdown to LaTeX</span>
+                <input
+                  type="checkbox"
+                  checked={pasteMarkdownAsLatex}
+                  onChange={(e) => setPasteMarkdownAsLatex(e.target.checked)}
+                />
+              </label>
             </div>
             <div className="new-file-actions">
               <Link className="secondary-button" href="/app/settings">All preferences</Link>
@@ -1351,6 +1545,17 @@ export default function OverleafWorkspacePage() {
           </div>
         </div>
       )}
+
+      <ProjectsPanelModal
+        open={projectsOpen}
+        projects={projects}
+        activeProjectId={activeProjectId}
+        onClose={() => setProjectsOpen(false)}
+        onSelectProject={selectProject}
+        onCreateProject={createProject}
+        onDuplicateProject={duplicateProject}
+        onDeleteProject={deleteProject}
+      />
     </div>
   );
 }
