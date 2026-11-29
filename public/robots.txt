@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+
+Sitemap: https://openleaf.karann.workers.dev/sitemap.xml
+

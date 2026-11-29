@@ -342,73 +342,7 @@ export default function SettingsPage() {
         </div>
       </section>
 
-      {/* 4. Connections (MCP API Keys) */}
-      <section
-        id="connections"
-        className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-              Connections (Local MCP Labels)
-            </h2>
-            <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              Generate client reference tokens stored locally in this browser for Claude Desktop, Cursor, or Codex.{' '}
-              <Link href="/app/mcp-guide" className="font-medium text-[#0071E3] hover:underline">
-                Read MCP Setup Guide →
-              </Link>
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => {
-              setGeneratedKey(null);
-              setCreateKeyOpen(true);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-[#0071E3] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#0077ED]"
-          >
-            <Plus className="h-4 w-4" />
-            Create key
-          </button>
-        </div>
-
-        <div className="mt-4 divide-y divide-slate-200 rounded-xl border border-slate-200 dark:divide-slate-800 dark:border-slate-800">
-          {apiKeys.length === 0 ? (
-            <div className="p-6 text-center text-xs text-slate-500">
-              No API keys created yet.
-            </div>
-          ) : (
-            apiKeys.map((item) => (
-              <div key={item.id} className="flex flex-wrap items-center justify-between gap-3 p-3.5">
-                <div className="flex items-center gap-3">
-                  <div className="rounded-lg bg-slate-100 p-2 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                    <Key className="h-4 w-4" />
-                  </div>
-                  <div>
-                    <div className="text-sm font-medium text-slate-900 dark:text-white">{item.name}</div>
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                      <code className="font-mono">{item.prefix}</code>
-                      <span>· Created {new Date(item.createdAt).toLocaleDateString()}</span>
-                      <span>
-                        · {item.lastUsed ? `Last used ${new Date(item.lastUsed).toLocaleDateString()}` : 'Never used'}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => handleRevokeKey(item.id)}
-                  className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-100 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300"
-                >
-                  Revoke
-                </button>
-              </div>
-            ))
-          )}
-        </div>
-      </section>
-
-      {/* 5. Account & Data */}
+      {/* 4. Account & Data */}
       <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900">
         <h2 className="text-base font-semibold text-slate-900 dark:text-white">Account & Data</h2>
         <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">

@@ -1,11 +1,12 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   AlertTriangle,
   Archive,
   ArrowDownToLine,
+  ArrowLeft,
   Check,
   ChevronDown,
   ChevronRight,
@@ -35,9 +36,9 @@ import {
   Share2,
   TerminalSquare,
   Trash2,
-  Upload,
   X,
 } from 'lucide-react';
+import ExportPopover from '@/components/app/ExportPopover';
 import InsertPopover from '@/components/app/InsertPopover';
 import ProjectsPanelModal, {
   PROJECT_TEMPLATES,
@@ -45,71 +46,18 @@ import ProjectsPanelModal, {
   type WorkspaceProject,
 } from '@/components/app/ProjectsPanelModal';
 import SaveLocationPopover, { type SignedInUser, type SyncState } from '@/components/app/SaveLocationPopover';
-import { copyTextToClipboard, downloadCompiledPdf, downloadFile, openInOverleaf } from '@/lib/exporters';
+import ThemeToggleButton from '@/components/ThemeToggleButton';
+import { copyTextToClipboard, downloadCompiledPdf, downloadConvertedDocument, downloadFile } from '@/lib/exporters';
 import { renderLatexDocument } from '@/lib/latex-renderer';
 import { latexToMarkdown, looksLikeMarkdown, markdownToLatex, renderMarkdownToHtml } from '@/lib/markdown-latex';
-import { createZipBlob } from '@/lib/zip';
+import { createZipBlob, extractZipTextFiles } from '@/lib/zip';
 import type { LatexThemeStyle } from '@/types/mathwrite';
 
-const INITIAL_LATEX = String.raw`\documentclass[11pt]{article}
-\usepackage{amsmath, amssymb, amsthm}
-\usepackage{geometry}
-\geometry{margin=1in}
-
-\title{A short note on convergence}
-\author{Openleaf Research Group}
-\date{November 2026}
-
-\begin{document}
-\maketitle
-
-\section{Overview}
-
-We study a familiar idea from analysis: a sequence converges when its terms become arbitrarily close to a fixed value. The definition is compact, but it captures the heart of rigorous approximation.
-
-\begin{theorem}
-Let $(a_n)$ be a sequence of real numbers. If $a_n \to L$ and $b_n \to M$, then
-\[
-  a_n + b_n \longrightarrow L + M.
-\]
-\end{theorem}
-
-\begin{proof}
-Fix $\varepsilon > 0$. Choose $N_1$ and $N_2$ so that
-\[
-|a_n - L| < \frac{\varepsilon}{2}, \qquad |b_n - M| < \frac{\varepsilon}{2}
-\]
-whenever $n \geq N_1$ and $n \geq N_2$. For $n \geq \max\{N_1,N_2\}$, the triangle inequality gives
-\[
-|(a_n+b_n)-(L+M)| \leq |a_n-L| + |b_n-M| < \varepsilon.
-\]
-\end{proof}
-
-\section{A useful pattern}
-
-The same argument appears throughout analysis. Isolate the error, split it into manageable pieces, and choose one index that satisfies every bound at once.
-
-\end{document}`;
-
-const INITIAL_FILES: Record<string, string> = {
-  'main.tex': INITIAL_LATEX,
-  'references.bib': String.raw`@book{rudin,
-  title     = {Principles of Mathematical Analysis},
-  author    = {Rudin, Walter},
-  publisher = {McGraw-Hill},
-  year      = {1976}
-}`,
-  'sections/overview.tex': String.raw`\section{Overview}
-
-We study a familiar idea from analysis: a sequence converges when its terms become arbitrarily close to a fixed value.`,
-  'assets/diagram.tikz': String.raw`\begin{tikzpicture}
-  \draw[blue] (0,0) -- (2,1) -- (4,0);
-\end{tikzpicture}`,
-  'README.md': '# Research notes\n\nAn open, local-first LaTeX workspace.\n',
-};
+const INITIAL_FILES = PROJECT_TEMPLATES.academic.files;
 
 type CompileState = 'idle' | 'compiling' | 'success' | 'error';
 type ViewMode = 'split' | 'code' | 'pdf';
+type ScreenView = 'projects' | 'editor';
 
 type FileRow = {
   path: string;
@@ -146,8 +94,7 @@ const HISTORY_STORAGE_KEY = 'openleaf-history:v1';
 const PROJECTS_STORAGE_KEY = 'openleaf-projects:v1';
 
 function nowTimeLabel(): string {
-  const d = new Date();
-  return d.toTimeString().slice(0, 8);
+  return new Date().toTimeString().slice(0, 8);
 }
 
 function iconForPath(path: string): FileRow['icon'] {
@@ -218,7 +165,8 @@ function balancedBraces(source: string) {
   return depth === 0;
 }
 
-export default function OverleafWorkspacePage() {
+export default function OpenleafWorkspacePage() {
+  const [screenView, setScreenView] = useState<ScreenView>('projects');
   const [projects, setProjects] = useState<WorkspaceProject[]>([
     {
       id: 'research-notes',
@@ -229,7 +177,13 @@ export default function OverleafWorkspacePage() {
     },
   ]);
   const [activeProjectId, setActiveProjectId] = useState('research-notes');
-  const [projectsOpen, setProjectsOpen] = useState(false);
+  const [projectFilter, setProjectFilter] = useState('');
+  const [newProjectModalOpen, setNewProjectModalOpen] = useState(false);
+  const [newProjectName, setNewProjectName] = useState('new-paper');
+  const [newProjectTemplate, setNewProjectTemplate] = useState<ProjectTemplateId>('academic');
+  const [projectsModalOpen, setProjectsModalOpen] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<{ kind: 'project' | 'file'; id: string; label: string } | null>(null);
+
   const [files, setFiles] = useState(INITIAL_FILES);
   const [activeFile, setActiveFile] = useState('main.tex');
   const [openTabs, setOpenTabs] = useState<string[]>(['main.tex']);
@@ -237,6 +191,7 @@ export default function OverleafWorkspacePage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState<ViewMode>('split');
   const [compileState, setCompileState] = useState<CompileState>('idle');
+  const [compileTarget, setCompileTarget] = useState<'main' | 'current'>('main');
   const [lastCompiled, setLastCompiled] = useState('not yet');
   const [editorPercent, setEditorPercent] = useState(52);
   const [leftOpen, setLeftOpen] = useState(false);
@@ -258,8 +213,8 @@ export default function OverleafWorkspacePage() {
   const [zoomPercent, setZoomPercent] = useState<(typeof ZOOM_LEVELS)[number]>(100);
   const [cursorPos, setCursorPos] = useState({ line: 1, col: 1 });
   const [renderLogs, setRenderLogs] = useState<LogEntry[]>([
-    { time: 'ready', level: 'info', text: 'Workspace initialized' },
-    { time: 'ready', level: 'info', text: 'KaTeX 0.16 local engine ready' },
+    { time: 'ready', level: 'info', text: 'Workspace ready' },
+    { time: 'ready', level: 'info', text: 'KaTeX 0.16 preview ready' },
   ]);
 
   const [storageReady, setStorageReady] = useState(false);
@@ -274,6 +229,7 @@ export default function OverleafWorkspacePage() {
   const highlightRef = useRef<HTMLPreElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const uploadInputRef = useRef<HTMLInputElement>(null);
+  const projectUploadInputRef = useRef<HTMLInputElement>(null);
   const resizingRef = useRef(false);
   const syncRevisionRef = useRef(0);
   const remoteLoadStartedRef = useRef(false);
@@ -281,17 +237,36 @@ export default function OverleafWorkspacePage() {
 
   const currentSource = files[activeFile] ?? '';
   const lines = useMemo(() => currentSource.split('\n'), [currentSource]);
-  const mainSource = files['main.tex'] ?? INITIAL_LATEX;
-  const isViewingMarkdown = activeFile.endsWith('.md');
+  const mainSource = files['main.tex'] ?? PROJECT_TEMPLATES.academic.files['main.tex'];
+  const compiledFile = compileTarget === 'current' ? activeFile : ('main.tex' in files ? 'main.tex' : activeFile);
+  const compiledSource = files[compiledFile] ?? currentSource;
+  const deferredCompiledSource = useDeferredValue(compiledSource);
+  const deferredFiles = useDeferredValue(files);
+  const isViewingMarkdown = compiledFile.endsWith('.md');
   const previewHtml = useMemo(
     () =>
       isViewingMarkdown
-        ? `<article class="latex-compiled-doc">${renderMarkdownToHtml(currentSource)}</article>`
-        : renderLatexDocument(mainSource, { latexStyle, files }),
-    [currentSource, files, isViewingMarkdown, latexStyle, mainSource]
+        ? `<article class="latex-compiled-doc">${renderMarkdownToHtml(deferredCompiledSource)}</article>`
+        : renderLatexDocument(deferredCompiledSource, { latexStyle, files: deferredFiles }),
+    [deferredCompiledSource, deferredFiles, isViewingMarkdown, latexStyle]
   );
   const fileRows = useMemo(() => buildFileRows(files, searchQuery), [files, searchQuery]);
-  const sourceIsValid = balancedBraces(currentSource);
+  const highlightedLines = useMemo(
+    () =>
+      lines.map((line, index) => (
+        <React.Fragment key={index}>
+          {highlightLatex(line)}
+          {index < lines.length - 1 ? '\n' : ''}
+        </React.Fragment>
+      )),
+    [lines]
+  );
+  const filteredProjects = useMemo(() => {
+    const needle = projectFilter.trim().toLowerCase();
+    if (!needle) return projects;
+    return projects.filter((p) => p.name.toLowerCase().includes(needle));
+  }, [projects, projectFilter]);
+  const sourceIsValid = useMemo(() => balancedBraces(currentSource), [currentSource]);
   const hasUnsavedChanges = compileState === 'idle' || compileState === 'error';
 
   const notify = useCallback((message: string) => {
@@ -301,48 +276,40 @@ export default function OverleafWorkspacePage() {
   }, []);
 
   useEffect(() => {
-    document.title = `${projectName} · Openleaf`;
-  }, [projectName]);
+    document.title = screenView === 'projects' ? 'Projects · Openleaf' : `${projectName} · Openleaf`;
+  }, [projectName, screenView]);
 
   useEffect(() => {
-    if (window.innerWidth <= 768) {
+    if (window.innerWidth <= 900) {
       setViewMode('code');
     }
   }, []);
 
   useEffect(() => {
+    let loadedProjects: WorkspaceProject[] | null = null;
+    let initialProjectId = 'research-notes';
     try {
       const storedProjects = window.localStorage.getItem(PROJECTS_STORAGE_KEY);
       if (storedProjects) {
         const parsed = JSON.parse(storedProjects) as { activeProjectId?: string; projects?: WorkspaceProject[] };
         if (Array.isArray(parsed.projects) && parsed.projects.length > 0) {
-          setProjects(parsed.projects);
-          const target = parsed.projects.find((p) => p.id === parsed.activeProjectId) ?? parsed.projects[0];
-          setActiveProjectId(target.id);
-          setFiles(target.files);
-          setProjectName(target.name);
-          const validActive = target.activeFile in target.files ? target.activeFile : Object.keys(target.files)[0] || 'main.tex';
-          setActiveFile(validActive);
-          setOpenTabs([validActive]);
+          loadedProjects = parsed.projects;
+          initialProjectId = parsed.activeProjectId || parsed.projects[0].id;
         }
       } else {
         const legacy = window.localStorage.getItem('openleaf-workspace:v1');
         if (legacy) {
           const parsed = JSON.parse(legacy) as { files?: Record<string, string>; activeFile?: string; projectName?: string };
           if (parsed.files && typeof parsed.files === 'object') {
-            const migrated: WorkspaceProject = {
-              id: 'research-notes',
-              name: parsed.projectName || 'research-notes',
-              files: parsed.files,
-              activeFile: parsed.activeFile && parsed.activeFile in parsed.files ? parsed.activeFile : 'main.tex',
-              updatedAt: new Date().toISOString(),
-            };
-            setProjects([migrated]);
-            setActiveProjectId(migrated.id);
-            setFiles(migrated.files);
-            setProjectName(migrated.name);
-            setActiveFile(migrated.activeFile);
-            setOpenTabs([migrated.activeFile]);
+            loadedProjects = [
+              {
+                id: 'research-notes',
+                name: parsed.projectName || 'research-notes',
+                files: parsed.files,
+                activeFile: parsed.activeFile && parsed.activeFile in parsed.files ? parsed.activeFile : 'main.tex',
+                updatedAt: new Date().toISOString(),
+              },
+            ];
           }
         }
       }
@@ -354,25 +321,47 @@ export default function OverleafWorkspacePage() {
     } catch {
       try { window.localStorage.removeItem(PROJECTS_STORAGE_KEY); } catch { /* Storage unavailable */ }
     }
+
+    const urlProject = new URLSearchParams(window.location.search).get('project');
+    if (loadedProjects && loadedProjects.length > 0) {
+      setProjects(loadedProjects);
+      const target = (urlProject ? loadedProjects.find((p) => p.id === urlProject) : null)
+        ?? loadedProjects.find((p) => p.id === initialProjectId)
+        ?? loadedProjects[0];
+      setActiveProjectId(target.id);
+      setProjectName(target.name);
+      setFiles(target.files);
+      const validActive = target.activeFile in target.files ? target.activeFile : Object.keys(target.files)[0] || 'main.tex';
+      setActiveFile(validActive);
+      setOpenTabs([validActive]);
+      if (urlProject && loadedProjects.some((p) => p.id === urlProject)) {
+        setScreenView('editor');
+      }
+    } else if (urlProject === 'research-notes') {
+      setScreenView('editor');
+    }
     setStorageReady(true);
   }, []);
 
   useEffect(() => {
     if (!storageReady) return;
-    setProjects((prev) => {
-      const updatedAt = new Date().toISOString();
-      const exists = prev.some((p) => p.id === activeProjectId);
-      const nextList = exists
-        ? prev.map((p) => (p.id === activeProjectId ? { ...p, name: projectName, files, activeFile, updatedAt } : p))
-        : [{ id: activeProjectId, name: projectName, files, activeFile, updatedAt }, ...prev];
-      try {
-        window.localStorage.setItem(PROJECTS_STORAGE_KEY, JSON.stringify({ activeProjectId, projects: nextList }));
-        window.localStorage.setItem('openleaf-workspace:v1', JSON.stringify({ files, activeFile, projectName }));
-      } catch {
-        notify('Browser storage is full; download a .zip backup.');
-      }
-      return nextList;
-    });
+    const timer = window.setTimeout(() => {
+      setProjects((prev) => {
+        const updatedAt = new Date().toISOString();
+        const exists = prev.some((p) => p.id === activeProjectId);
+        const nextList = exists
+          ? prev.map((p) => (p.id === activeProjectId ? { ...p, name: projectName, files, activeFile, updatedAt } : p))
+          : [{ id: activeProjectId, name: projectName, files, activeFile, updatedAt }, ...prev];
+        try {
+          window.localStorage.setItem(PROJECTS_STORAGE_KEY, JSON.stringify({ activeProjectId, projects: nextList }));
+          window.localStorage.setItem('openleaf-workspace:v1', JSON.stringify({ files, activeFile, projectName }));
+        } catch {
+          notify('Browser storage is full; download a .zip backup.');
+        }
+        return nextList;
+      });
+    }, 450);
+    return () => window.clearTimeout(timer);
   }, [files, activeFile, projectName, activeProjectId, storageReady, notify]);
 
   useEffect(() => {
@@ -380,7 +369,7 @@ export default function OverleafWorkspacePage() {
     try {
       window.localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(historyEntries.slice(0, 20)));
     } catch {
-      /* ignore quota errors for history */
+      /* ignore */
     }
   }, [historyEntries, storageReady]);
 
@@ -445,7 +434,7 @@ export default function OverleafWorkspacePage() {
       fetch('/api/projects', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ projectId: 'workspace', projectName, files, activeFile }),
+        body: JSON.stringify({ projectId: activeProjectId, projectName, files, activeFile }),
         signal: controller.signal,
       })
         .then((response) => {
@@ -461,7 +450,7 @@ export default function OverleafWorkspacePage() {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [activeFile, files, projectName, remoteLoaded, signedInUser, storageReady, syncConflict]);
+  }, [activeFile, activeProjectId, files, projectName, remoteLoaded, signedInUser, storageReady, syncConflict]);
 
   useEffect(() => {
     const move = (event: PointerEvent) => {
@@ -495,30 +484,30 @@ export default function OverleafWorkspacePage() {
     setCompileState('compiling');
     const startedAt = nowTimeLabel();
     setRenderLogs([
-      { time: startedAt, level: 'info', text: `Processing ${activeFile}` },
+      { time: startedAt, level: 'info', text: `Compiling ${compiledFile}` },
       { time: startedAt, level: 'info', text: 'Checking braces and math blocks' },
     ]);
     window.setTimeout(() => {
       const finishedAt = nowTimeLabel();
-      if (!balancedBraces(files['main.tex'] ?? '')) {
+      if (!balancedBraces(compiledSource)) {
         setCompileState('error');
         setRenderLogs((prev) => [
-          { time: finishedAt, level: 'err', text: 'Unbalanced braces in main.tex' },
+          { time: finishedAt, level: 'err', text: `Unbalanced braces in ${compiledFile}` },
           ...prev,
         ]);
-        notify('Render failed · check unbalanced braces');
+        notify(`Render failed · check braces in ${compiledFile}`);
         return;
       }
       setCompileState('success');
       setLastCompiled(finishedAt);
       setRenderLogs((prev) => [
-        { time: finishedAt, level: 'ok', text: 'Render pass complete' },
+        { time: finishedAt, level: 'ok', text: `Compiled ${compiledFile}` },
         ...prev,
       ]);
-      recordCheckpoint('Compile snapshot', files);
-      notify('Preview rendered successfully');
-    }, 320);
-  }, [activeFile, files, notify, recordCheckpoint]);
+      recordCheckpoint(`Compile ${compiledFile}`, files);
+      notify(`Compiled ${compiledFile}`);
+    }, 260);
+  }, [compiledFile, compiledSource, files, notify, recordCheckpoint]);
 
   useEffect(() => {
     if (!autoCompile || !storageReady) return;
@@ -532,6 +521,7 @@ export default function OverleafWorkspacePage() {
   }, [autoCompile, files, storageReady]);
 
   useEffect(() => {
+    if (screenView !== 'editor') return;
     const handleShortcut = (event: KeyboardEvent) => {
       if (!(event.metaKey || event.ctrlKey)) return;
       if (event.key === 'Enter') {
@@ -551,7 +541,136 @@ export default function OverleafWorkspacePage() {
     };
     window.addEventListener('keydown', handleShortcut);
     return () => window.removeEventListener('keydown', handleShortcut);
-  }, [compile, mainSource, notify, projectName]);
+  }, [compile, mainSource, notify, projectName, screenView]);
+
+  const openProjectInEditor = (id: string) => {
+    const target = projects.find((p) => p.id === id);
+    if (!target) return;
+    setActiveProjectId(target.id);
+    setProjectName(target.name);
+    setFiles(target.files);
+    const nextActive = target.activeFile in target.files ? target.activeFile : Object.keys(target.files)[0] || 'main.tex';
+    setActiveFile(nextActive);
+    setOpenTabs([nextActive]);
+    setCompileState('idle');
+    setScreenView('editor');
+    window.history.replaceState(null, '', `/app?project=${encodeURIComponent(target.id)}`);
+  };
+
+  const backToProjects = () => {
+    setLeftOpen(false);
+    setMobileInspectorOpen(false);
+    setScreenView('projects');
+    window.history.replaceState(null, '', '/app');
+  };
+
+  const createProject = (name: string, templateId: ProjectTemplateId) => {
+    const tpl = PROJECT_TEMPLATES[templateId];
+    const id = `${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'project'}-${Date.now().toString(36)}`;
+    const nextProject: WorkspaceProject = {
+      id,
+      name,
+      files: { ...tpl.files },
+      activeFile: tpl.activeFile,
+      updatedAt: new Date().toISOString(),
+    };
+    setProjects((prev) => [nextProject, ...prev]);
+    setActiveProjectId(id);
+    setProjectName(name);
+    setFiles(nextProject.files);
+    setActiveFile(tpl.activeFile);
+    setOpenTabs([tpl.activeFile]);
+    setCompileState('idle');
+    setScreenView('editor');
+    window.history.replaceState(null, '', `/app?project=${encodeURIComponent(id)}`);
+    notify(`Created ${name}`);
+  };
+
+  const duplicateProject = (id: string) => {
+    const source = projects.find((p) => p.id === id);
+    if (!source) return;
+    const copyId = `${source.id}-copy-${Date.now().toString(36)}`;
+    const copyName = `${source.name}-copy`;
+    const copy: WorkspaceProject = {
+      id: copyId,
+      name: copyName,
+      files: { ...source.files },
+      activeFile: source.activeFile,
+      updatedAt: new Date().toISOString(),
+    };
+    setProjects((prev) => [copy, ...prev]);
+    notify(`Duplicated ${source.name}`);
+  };
+
+  const deleteProject = (id: string) => {
+    const remaining = projects.filter((p) => p.id !== id);
+    if (remaining.length === 0) {
+      const fresh: WorkspaceProject = {
+        id: `untitled-${Date.now().toString(36)}`,
+        name: 'untitled-project',
+        files: { ...PROJECT_TEMPLATES.blank.files },
+        activeFile: 'main.tex',
+        updatedAt: new Date().toISOString(),
+      };
+      setProjects([fresh]);
+      setActiveProjectId(fresh.id);
+      setProjectName(fresh.name);
+      setFiles(fresh.files);
+      setActiveFile(fresh.activeFile);
+      setOpenTabs([fresh.activeFile]);
+      notify('Project deleted · started fresh project');
+      return;
+    }
+    setProjects(remaining);
+    if (activeProjectId === id && remaining[0]) {
+      const next = remaining[0];
+      setActiveProjectId(next.id);
+      setProjectName(next.name);
+      setFiles(next.files);
+      setActiveFile(next.activeFile);
+      setOpenTabs([next.activeFile]);
+    }
+    notify('Deleted project');
+  };
+
+  const handleUploadProjectFile = async (file: File) => {
+    try {
+      const baseName = file.name.replace(/\.(zip|tex|md)$/i, '') || 'imported-project';
+      let importedFiles: Record<string, string> = {};
+      if (file.name.toLowerCase().endsWith('.zip')) {
+        importedFiles = await extractZipTextFiles(await file.arrayBuffer());
+        if (Object.keys(importedFiles).length === 0) {
+          notify('No .tex, .bib, or .md files found in that .zip');
+          return;
+        }
+      } else {
+        const text = await file.text();
+        const targetPath = file.name.toLowerCase().endsWith('.md') ? file.name : 'main.tex';
+        importedFiles = { [targetPath]: text };
+      }
+      const nextActive = 'main.tex' in importedFiles ? 'main.tex' : Object.keys(importedFiles)[0];
+      const id = `${baseName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'project'}-${Date.now().toString(36)}`;
+      const nextProject: WorkspaceProject = {
+        id,
+        name: baseName,
+        files: importedFiles,
+        activeFile: nextActive,
+        updatedAt: new Date().toISOString(),
+      };
+      setProjects((prev) => [nextProject, ...prev]);
+      setActiveProjectId(id);
+      setProjectName(baseName);
+      setFiles(importedFiles);
+      setActiveFile(nextActive);
+      setOpenTabs([nextActive]);
+      setCompileState('idle');
+      setScreenView('editor');
+      window.history.replaceState(null, '', `/app?project=${encodeURIComponent(id)}`);
+      notify(`Imported ${baseName} (${Object.keys(importedFiles).length} files)`);
+    } catch {
+      notify('Could not read that archive');
+    }
+  };
 
   const selectFile = (filePath: string) => {
     setActiveFile(filePath);
@@ -573,6 +692,14 @@ export default function OverleafWorkspacePage() {
     setCompileState('idle');
   };
 
+  const updateCursorPosition = () => {
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    const before = textarea.value.slice(0, textarea.selectionStart);
+    const split = before.split('\n');
+    setCursorPos({ line: split.length, col: split[split.length - 1].length + 1 });
+  };
+
   const insertAtCursor = (snippet: string) => {
     const textarea = textareaRef.current;
     if (!textarea) {
@@ -588,14 +715,6 @@ export default function OverleafWorkspacePage() {
       textarea.selectionEnd = start + snippet.length;
       updateCursorPosition();
     });
-  };
-
-  const updateCursorPosition = () => {
-    const textarea = textareaRef.current;
-    if (!textarea) return;
-    const before = textarea.value.slice(0, textarea.selectionStart);
-    const split = before.split('\n');
-    setCursorPos({ line: split.length, col: split[split.length - 1].length + 1 });
   };
 
   const syncEditorScroll = () => {
@@ -614,7 +733,7 @@ export default function OverleafWorkspacePage() {
 
   const copyShareLink = async () => {
     const shareUrl = typeof window === 'undefined' ? '' : window.location.href;
-    notify((await copyTextToClipboard(shareUrl)) ? 'Workspace link copied' : 'Could not copy workspace link');
+    notify((await copyTextToClipboard(shareUrl)) ? 'Link copied' : 'Could not copy link');
   };
 
   const downloadTex = () => {
@@ -628,70 +747,6 @@ export default function OverleafWorkspacePage() {
     notify('Exported .md file');
   };
 
-  const selectProject = (id: string) => {
-    const target = projects.find((p) => p.id === id);
-    if (!target) return;
-    setActiveProjectId(target.id);
-    setProjectName(target.name);
-    setFiles(target.files);
-    const nextActive = target.activeFile in target.files ? target.activeFile : Object.keys(target.files)[0] || 'main.tex';
-    setActiveFile(nextActive);
-    setOpenTabs([nextActive]);
-    setCompileState('idle');
-    notify(`Switched to ${target.name}`);
-  };
-
-  const createProject = (name: string, templateId: ProjectTemplateId) => {
-    const tpl = PROJECT_TEMPLATES[templateId];
-    const id = `${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'project'}-${Date.now().toString(36)}`;
-    const nextProject: WorkspaceProject = {
-      id,
-      name,
-      files: { ...tpl.files },
-      activeFile: tpl.activeFile,
-      updatedAt: new Date().toISOString(),
-    };
-    setProjects((prev) => [nextProject, ...prev]);
-    setActiveProjectId(id);
-    setProjectName(name);
-    setFiles(nextProject.files);
-    setActiveFile(tpl.activeFile);
-    setOpenTabs([tpl.activeFile]);
-    setCompileState('idle');
-    notify(`Created project ${name}`);
-  };
-
-  const duplicateProject = (id: string) => {
-    const source = projects.find((p) => p.id === id);
-    if (!source) return;
-    const copyId = `${source.id}-copy-${Date.now().toString(36)}`;
-    const copyName = `${source.name}-copy`;
-    const copy: WorkspaceProject = {
-      id: copyId,
-      name: copyName,
-      files: { ...source.files },
-      activeFile: source.activeFile,
-      updatedAt: new Date().toISOString(),
-    };
-    setProjects((prev) => [copy, ...prev]);
-    notify(`Duplicated ${source.name}`);
-  };
-
-  const deleteProject = (id: string) => {
-    if (projects.length <= 1) return;
-    const remaining = projects.filter((p) => p.id !== id);
-    setProjects(remaining);
-    if (activeProjectId === id && remaining[0]) {
-      const next = remaining[0];
-      setActiveProjectId(next.id);
-      setProjectName(next.name);
-      setFiles(next.files);
-      setActiveFile(next.activeFile);
-      setOpenTabs([next.activeFile]);
-    }
-    notify('Deleted project');
-  };
-
   const downloadZip = () => {
     const zipBlob = createZipBlob(files);
     downloadFile(zipBlob, `${projectName}.zip`, 'application/zip');
@@ -702,6 +757,12 @@ export default function OverleafWorkspacePage() {
     notify('Preparing PDF…');
     const ok = await downloadCompiledPdf(previewHtml, projectName);
     if (ok) notify('Downloaded compiled PDF');
+  };
+
+  const downloadWord = () => {
+    const md = isViewingMarkdown ? currentSource : latexToMarkdown(mainSource);
+    downloadConvertedDocument(md, 'docx', projectName);
+    notify(`Exported ${projectName}.docx`);
   };
 
   const addFile = (event: React.FormEvent) => {
@@ -753,24 +814,29 @@ export default function OverleafWorkspacePage() {
     if (selected.length === 0) return;
     const added: Record<string, string> = {};
     for (const file of selected) {
-      added[file.name] = await file.text();
+      if (file.name.toLowerCase().endsWith('.zip')) {
+        try {
+          const extracted = await extractZipTextFiles(await file.arrayBuffer());
+          Object.assign(added, extracted);
+        } catch {
+          notify(`Could not read ${file.name}`);
+        }
+      } else {
+        added[file.name] = await file.text();
+      }
     }
-    setFiles((prev) => ({ ...prev, ...added }));
-    const first = selected[0].name;
-    selectFile(first);
-    notify(`Imported ${selected.length} file${selected.length > 1 ? 's' : ''}`);
+    const keys = Object.keys(added);
+    if (keys.length > 0) {
+      setFiles((prev) => ({ ...prev, ...added }));
+      selectFile('main.tex' in added ? 'main.tex' : keys[0]);
+      notify(`Imported ${keys.length} file${keys.length > 1 ? 's' : ''}`);
+    }
     event.target.value = '';
-  };
-
-  const handleOpenOverleaf = () => {
-    const opened = openInOverleaf(mainSource, projectName);
-    if (opened) notify('Opening in Overleaf…');
   };
 
   const cycleZoom = () => {
     const idx = ZOOM_LEVELS.indexOf(zoomPercent);
-    const next = ZOOM_LEVELS[(idx + 1) % ZOOM_LEVELS.length];
-    setZoomPercent(next);
+    setZoomPercent(ZOOM_LEVELS[(idx + 1) % ZOOM_LEVELS.length]);
   };
 
   const handleSignOut = async () => {
@@ -787,7 +853,228 @@ export default function OverleafWorkspacePage() {
     notify('Signed out');
   };
 
-  const compileLabel = compileState === 'compiling' ? 'Compiling' : 'Compile';
+  const requestDeleteProject = (id: string) => {
+    const target = projects.find((p) => p.id === id);
+    if (!target) return;
+    setConfirmDelete({ kind: 'project', id, label: target.name });
+  };
+
+  const requestDeleteFile = (filePath: string) => {
+    if (filePath === 'main.tex') {
+      notify('main.tex cannot be deleted');
+      return;
+    }
+    setConfirmDelete({ kind: 'file', id: filePath, label: filePath });
+  };
+
+  const executeConfirmDelete = () => {
+    if (!confirmDelete) return;
+    if (confirmDelete.kind === 'project') {
+      deleteProject(confirmDelete.id);
+    } else {
+      deleteFile(confirmDelete.id);
+    }
+    setConfirmDelete(null);
+  };
+
+  const compileLabel = compileState === 'compiling' ? 'Compiling' : compileState === 'success' ? 'Recompile' : 'Compile';
+
+  if (screenView === 'projects') {
+    return (
+      <div className="projects-dashboard-shell">
+        <header className="suite-topnav">
+          <Link href="/" className="suite-brand-link">
+            <span className="workspace-mark" aria-hidden="true"><span>∕</span><span>∕</span><span>∕</span></span>
+            <span className="workspace-brand">Open<span>leaf</span></span>
+          </Link>
+          <nav className="suite-nav-links" aria-label="Openleaf navigation">
+            <Link href="/app" className="suite-nav-pill is-active">Projects</Link>
+            <Link href="/app/tools" className="suite-nav-pill">Tools</Link>
+            <Link href="/app/slides" className="suite-nav-pill">Slides</Link>
+            <Link href="/app/settings" className="suite-nav-pill">Settings</Link>
+            <Link href="/app/help" className="suite-nav-pill">Help</Link>
+            <ThemeToggleButton />
+          </nav>
+        </header>
+
+        <main id="main-content" className="projects-dashboard-main">
+          <div className="projects-dashboard-head">
+            <div>
+              <h1>Your projects</h1>
+              <p>Create, upload, and open LaTeX projects stored locally in your browser.</p>
+            </div>
+            <div className="dashboard-head-actions">
+              <button type="button" className="secondary-button" onClick={() => projectUploadInputRef.current?.click()}>
+                <FileUp size={15} /> Upload .zip / .tex
+              </button>
+              <input
+                ref={projectUploadInputRef}
+                type="file"
+                accept=".zip,.tex,.md"
+                hidden
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void handleUploadProjectFile(f);
+                  e.target.value = '';
+                }}
+              />
+              <button type="button" className="primary-button" onClick={() => setNewProjectModalOpen(true)}>
+                <Plus size={15} /> New project
+              </button>
+            </div>
+          </div>
+
+          <div className="projects-dashboard-bar">
+            <div className="projects-search">
+              <Search size={15} />
+              <input
+                type="text"
+                placeholder="Search projects…"
+                value={projectFilter}
+                onChange={(e) => setProjectFilter(e.target.value)}
+                aria-label="Search projects"
+              />
+            </div>
+          </div>
+
+          <div className="projects-dashboard-list">
+            {filteredProjects.map((project) => (
+              <div key={project.id} className="dashboard-project-row">
+                <button
+                  type="button"
+                  className="dashboard-project-open"
+                  onClick={() => openProjectInEditor(project.id)}
+                >
+                  <FolderKanban size={18} />
+                  <div>
+                    <strong>{project.name}</strong>
+                    <span>
+                      {Object.keys(project.files).length} files · Updated {new Date(project.updatedAt).toLocaleDateString()}
+                    </span>
+                  </div>
+                </button>
+                <div className="dashboard-project-actions">
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    onClick={() => openProjectInEditor(project.id)}
+                  >
+                    Open
+                  </button>
+                  <button
+                    type="button"
+                    className="mini-icon-button"
+                    aria-label={`Download ${project.name} as zip`}
+                    title="Download .zip"
+                    onClick={() => {
+                      downloadFile(createZipBlob(project.files), `${project.name}.zip`, 'application/zip');
+                      notify(`Downloaded ${project.name}.zip`);
+                    }}
+                  >
+                    <Download size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className="mini-icon-button"
+                    aria-label={`Duplicate ${project.name}`}
+                    title="Duplicate"
+                    onClick={() => duplicateProject(project.id)}
+                  >
+                    <Copy size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className="mini-icon-button"
+                    aria-label={`Delete ${project.name}`}
+                    title="Delete"
+                    onClick={() => requestDeleteProject(project.id)}
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </main>
+
+        {toast && <div className="workspace-toast" role="status"><Check size={14} /> {toast}</div>}
+
+        {confirmDelete && (
+          <div className="modal-scrim" onClick={() => setConfirmDelete(null)}>
+            <div className="new-file-modal" role="alertdialog" aria-label="Confirm deletion" onClick={(e) => e.stopPropagation()}>
+              <div className="new-file-head">
+                <h2>{confirmDelete.kind === 'project' ? 'Delete project' : 'Delete file'}</h2>
+                <button type="button" className="mini-icon-button" onClick={() => setConfirmDelete(null)} aria-label="Close">
+                  <X size={16} />
+                </button>
+              </div>
+              <p>
+                Are you sure you want to delete <code>{confirmDelete.label}</code>? This cannot be undone.
+              </p>
+              <div className="new-file-actions">
+                <button type="button" className="secondary-button" onClick={() => setConfirmDelete(null)}>Cancel</button>
+                <button type="button" className="danger-button" onClick={executeConfirmDelete}>
+                  <Trash2 size={14} /> Delete
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {newProjectModalOpen && (
+          <div className="modal-scrim" onClick={() => setNewProjectModalOpen(false)}>
+            <form
+              className="new-file-modal projects-modal"
+              onClick={(e) => e.stopPropagation()}
+              onSubmit={(e) => {
+                e.preventDefault();
+                createProject(newProjectName.trim() || 'untitled-project', newProjectTemplate);
+                setNewProjectModalOpen(false);
+                setNewProjectName('new-paper');
+              }}
+            >
+              <div className="new-file-head">
+                <h2>New project</h2>
+                <button type="button" className="mini-icon-button" onClick={() => setNewProjectModalOpen(false)} aria-label="Close">
+                  <X size={16} />
+                </button>
+              </div>
+              <label htmlFor="dashboard-new-project">Project name</label>
+              <div className="new-file-input">
+                <FolderKanban size={16} />
+                <input
+                  id="dashboard-new-project"
+                  autoFocus
+                  value={newProjectName}
+                  onChange={(e) => setNewProjectName(e.target.value)}
+                />
+              </div>
+              <div className="project-template-grid">
+                {(Object.keys(PROJECT_TEMPLATES) as ProjectTemplateId[]).map((id) => {
+                  const tpl = PROJECT_TEMPLATES[id];
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      className={`project-template-card ${newProjectTemplate === id ? 'is-selected' : ''}`}
+                      onClick={() => setNewProjectTemplate(id)}
+                    >
+                      <strong>{tpl.label}</strong>
+                      <span>{tpl.description}</span>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="new-file-actions">
+                <button type="button" className="secondary-button" onClick={() => setNewProjectModalOpen(false)}>Cancel</button>
+                <button type="submit" className="primary-button"><Plus size={14} /> Create project</button>
+              </div>
+            </form>
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="workspace-app">
@@ -796,10 +1083,9 @@ export default function OverleafWorkspacePage() {
           <button type="button" className="mobile-icon-button" onClick={() => setLeftOpen(true)} aria-label="Open project files">
             <Menu size={18} />
           </button>
-          <Link href="/" className="workspace-brand-link">
-            <div className="workspace-mark" aria-hidden="true"><span>∕</span><span>∕</span><span>∕</span></div>
-            <div className="workspace-brand">Open<span>leaf</span></div>
-          </Link>
+          <button type="button" className="ghost-action projects-back-btn" onClick={backToProjects}>
+            <ArrowLeft size={14} /> <span>Projects</span>
+          </button>
           <div className="workspace-divider" />
           <div className="workspace-project-title">
             <input value={projectName} onChange={(event) => setProjectName(event.target.value)} aria-label="Project name" />
@@ -816,10 +1102,7 @@ export default function OverleafWorkspacePage() {
         </div>
 
         <nav className="workspace-topnav" aria-label="Workspace navigation">
-          <button type="button" className={projectsOpen ? 'workspace-topnav-active' : ''} onClick={() => setProjectsOpen(true)}>
-            <FolderKanban size={15} /> Projects
-          </button>
-          <button type="button" className={!projectsOpen && !historyOpen && !settingsOpen ? 'workspace-topnav-active' : ''} onClick={() => { setProjectsOpen(false); setHistoryOpen(false); setSettingsOpen(false); }}>
+          <button type="button" className={!projectsModalOpen && !historyOpen && !settingsOpen ? 'workspace-topnav-active' : ''} onClick={() => { setProjectsModalOpen(false); setHistoryOpen(false); setSettingsOpen(false); }}>
             <Code2 size={15} /> Editor
           </button>
           <button type="button" className={historyOpen ? 'workspace-topnav-active' : ''} onClick={() => setHistoryOpen(true)}>
@@ -831,9 +1114,14 @@ export default function OverleafWorkspacePage() {
         </nav>
 
         <div className="workspace-top-actions">
-          <button type="button" className="ghost-action" onClick={() => void copyShareLink()}>
-            <Share2 size={15} /> <span>Share</span>
-          </button>
+          <ThemeToggleButton />
+          <ExportPopover
+            onExportPdf={() => void downloadPdf()}
+            onExportTex={downloadTex}
+            onExportDocx={downloadWord}
+            onExportMd={downloadMd}
+            onExportZip={downloadZip}
+          />
           <button type="button" className="compile-button" onClick={compile} disabled={compileState === 'compiling'}>
             <Play size={14} fill="currentColor" /> {compileLabel}<ChevronDown size={14} />
           </button>
@@ -882,7 +1170,7 @@ export default function OverleafWorkspacePage() {
 
         <aside className={`workspace-sidebar ${leftOpen ? 'workspace-sidebar-open' : ''}`}>
           <div className="workspace-sidebar-head">
-            <button type="button" className="sidebar-projects-trigger" onClick={() => setProjectsOpen(true)}>
+            <button type="button" className="sidebar-projects-trigger" onClick={() => setProjectsModalOpen(true)}>
               <FolderKanban size={15} />
               <span>{projectName}</span>
             </button>
@@ -900,7 +1188,7 @@ export default function OverleafWorkspacePage() {
                 ref={uploadInputRef}
                 type="file"
                 multiple
-                accept=".tex,.bib,.tikz,.md,.txt"
+                accept=".zip,.tex,.bib,.tikz,.md,.txt"
                 onChange={handleUploadFiles}
                 hidden
               />
@@ -971,7 +1259,7 @@ export default function OverleafWorkspacePage() {
                           className="file-row-action-btn is-danger"
                           aria-label={`Delete ${row.path}`}
                           title="Delete"
-                          onClick={() => deleteFile(row.path)}
+                          onClick={() => requestDeleteFile(row.path)}
                         >
                           <Trash2 size={12} />
                         </button>
@@ -987,7 +1275,7 @@ export default function OverleafWorkspacePage() {
             <div className="sidebar-suite-links">
               <Link className="sidebar-suite-link" href="/app/tools">Tools</Link>
               <Link className="sidebar-suite-link" href="/app/slides">Slides</Link>
-              <Link className="sidebar-suite-link" href="/app/conversions">Library</Link>
+              <Link className="sidebar-suite-link" href="/app/settings">Settings</Link>
             </div>
             <button type="button" className="sidebar-link" onClick={downloadZip}>
               <Download size={15} /> Download .zip <span>Archive</span>
@@ -1033,7 +1321,7 @@ export default function OverleafWorkspacePage() {
             <div className="workspace-tab-spacer" />
             <div className="workspace-toolbar-actions">
               <InsertPopover files={files} onInsert={insertAtCursor} />
-              <div className="view-switcher" role="group" aria-label="Editor view">
+              <div className="view-switcher desktop-view-switcher" role="group" aria-label="Editor view">
                 <button type="button" className={viewMode === 'split' ? 'view-active' : ''} onClick={() => setViewMode('split')}>
                   <PanelLeft size={14} /> Split
                 </button>
@@ -1044,10 +1332,10 @@ export default function OverleafWorkspacePage() {
                   <FileText size={14} /> PDF
                 </button>
               </div>
-              <button type="button" className="toolbar-icon" onClick={() => void copySource()} title="Copy source" aria-label="Copy source">
+              <button type="button" className="toolbar-icon desktop-only-action" onClick={() => void copySource()} title="Copy source" aria-label="Copy source">
                 <Copy size={15} />
               </button>
-              <button type="button" className="toolbar-icon" onClick={downloadTex} title="Download TeX" aria-label="Download TeX">
+              <button type="button" className="toolbar-icon desktop-only-action" onClick={downloadTex} title="Download TeX" aria-label="Download TeX">
                 <ArrowDownToLine size={15} />
               </button>
             </div>
@@ -1069,12 +1357,7 @@ export default function OverleafWorkspacePage() {
                   </div>
                   <div className="editor-code-layer">
                     <pre className="editor-highlight" ref={highlightRef} aria-hidden="true" style={{ fontSize: `${editorFontSize}px` }}>
-                      {lines.map((line, index) => (
-                        <React.Fragment key={index}>
-                          {highlightLatex(line)}
-                          {index < lines.length - 1 ? '\n' : ''}
-                        </React.Fragment>
-                      ))}
+                      {highlightedLines}
                     </pre>
                     <textarea
                       ref={textareaRef}
@@ -1126,7 +1409,6 @@ export default function OverleafWorkspacePage() {
                 </div>
                 <div className="editor-statusline">
                   <span><Circle size={8} fill="currentColor" /> UTF-8</span>
-                  <span>LF</span>
                   <span>Ln {cursorPos.line}, Col {cursorPos.col}</span>
                   <span className="editor-status-spacer" />
                   <span className={sourceIsValid ? 'valid-text' : 'error-text'}>
@@ -1148,31 +1430,44 @@ export default function OverleafWorkspacePage() {
                   <div className="preview-title">
                     <div className="pdf-icon"><FileText size={15} /></div>
                     <div>
-                      <strong>Live PDF preview</strong>
+                      <strong>{isViewingMarkdown ? `Markdown preview` : 'Live PDF preview'}</strong>
                       <span>
                         {compileState === 'compiling'
-                          ? 'Rendering document…'
+                          ? `Compiling ${compiledFile}…`
                           : compileState === 'success'
-                            ? `Last rendered ${lastCompiled}`
-                            : 'Updates from main.tex live'}
+                            ? `Compiled ${compiledFile} at ${lastCompiled}`
+                            : `Target: ${compiledFile}`}
                       </span>
                     </div>
                   </div>
                   <div className="preview-actions">
+                    <button
+                      type="button"
+                      className="toolbar-icon small"
+                      onClick={() => setCompileTarget((prev) => (prev === 'main' ? 'current' : 'main'))}
+                      title={compileTarget === 'main' ? 'Switch to compile currently open file' : 'Switch to compile main.tex'}
+                    >
+                      <span className="zoom-label">{compileTarget === 'main' ? 'main.tex' : 'Current file'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="toolbar-icon small"
+                      onClick={compile}
+                      title={`Recompile ${compiledFile}`}
+                      aria-label={`Recompile ${compiledFile}`}
+                    >
+                      <RotateCcw size={14} />
+                    </button>
                     <button type="button" className="toolbar-icon small" onClick={cycleZoom} title="Cycle preview zoom">
                       <span className="zoom-label">{zoomPercent}%</span>
                     </button>
                     <button type="button" className="toolbar-icon small" onClick={downloadPdf} title="Download rendered PDF" aria-label="Download rendered PDF">
                       <Download size={14} />
                     </button>
-                    <button type="button" className="toolbar-icon small" onClick={handleOpenOverleaf} title="Open in Overleaf" aria-label="Open in Overleaf">
-                      <Upload size={14} />
-                    </button>
                   </div>
                 </div>
                 <div className="pdf-stage">
                   <article className="pdf-sheet" style={{ transform: `scale(${zoomPercent / 100})` }}>
-                    <div className="pdf-sheet-label">Openleaf preview</div>
                     <div className="latex-compiled-doc" dangerouslySetInnerHTML={{ __html: previewHtml }} />
                   </article>
                 </div>
@@ -1233,7 +1528,7 @@ export default function OverleafWorkspacePage() {
               <div className="detail-row"><span>Files</span><strong>{Object.keys(files).length} files</strong></div>
             </div>
             <div className="inspector-section">
-              <span className="inspector-label">Quick actions</span>
+              <span className="inspector-label">Exports</span>
               <button type="button" className="inspector-action" onClick={downloadTex}>
                 <Download size={15} />
                 <span><strong>Download .tex</strong><small>Save source</small></span>
@@ -1241,7 +1536,7 @@ export default function OverleafWorkspacePage() {
               </button>
               <button type="button" className="inspector-action" onClick={downloadMd}>
                 <FileText size={15} />
-                <span><strong>Export .md</strong><small>Pandoc-style Markdown</small></span>
+                <span><strong>Export .md</strong><small>Markdown file</small></span>
                 <ChevronRight size={14} />
               </button>
               <button type="button" className="inspector-action" onClick={downloadZip}>
@@ -1252,11 +1547,6 @@ export default function OverleafWorkspacePage() {
               <button type="button" className="inspector-action" onClick={downloadPdf}>
                 <FileText size={15} />
                 <span><strong>Export PDF</strong><small>Print snapshot</small></span>
-                <ChevronRight size={14} />
-              </button>
-              <button type="button" className="inspector-action" onClick={handleOpenOverleaf}>
-                <Share2 size={15} />
-                <span><strong>Open in Overleaf</strong><small>Cloud editor</small></span>
                 <ChevronRight size={14} />
               </button>
             </div>
@@ -1388,7 +1678,7 @@ export default function OverleafWorkspacePage() {
               <FileCode2 size={16} />
               <input id="new-file-name" autoFocus value={newFileName} onChange={(event) => setNewFileName(event.target.value)} />
             </div>
-            <p>Use a path like <code>sections/methods.tex</code> to create folders as you go.</p>
+            <p>Use a path like <code>sections/methods.tex</code> or <code>notes.md</code>.</p>
             <div className="new-file-actions">
               <button type="button" className="secondary-button" onClick={() => setNewFileOpen(false)}>Cancel</button>
               <button type="submit" className="primary-button"><Plus size={14} /> Create file</button>
@@ -1546,15 +1836,38 @@ export default function OverleafWorkspacePage() {
         </div>
       )}
 
+      {confirmDelete && (
+        <div className="modal-scrim" onClick={() => setConfirmDelete(null)}>
+          <div className="new-file-modal" role="alertdialog" aria-label="Confirm deletion" onClick={(e) => e.stopPropagation()}>
+            <div className="new-file-head">
+              <h2>{confirmDelete.kind === 'project' ? 'Delete project' : 'Delete file'}</h2>
+              <button type="button" className="mini-icon-button" onClick={() => setConfirmDelete(null)} aria-label="Close">
+                <X size={16} />
+              </button>
+            </div>
+            <p>
+              Are you sure you want to delete <code>{confirmDelete.label}</code>? This cannot be undone.
+            </p>
+            <div className="new-file-actions">
+              <button type="button" className="secondary-button" onClick={() => setConfirmDelete(null)}>Cancel</button>
+              <button type="button" className="danger-button" onClick={executeConfirmDelete}>
+                <Trash2 size={14} /> Delete
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <ProjectsPanelModal
-        open={projectsOpen}
+        open={projectsModalOpen}
         projects={projects}
         activeProjectId={activeProjectId}
-        onClose={() => setProjectsOpen(false)}
-        onSelectProject={selectProject}
+        onClose={() => setProjectsModalOpen(false)}
+        onSelectProject={openProjectInEditor}
         onCreateProject={createProject}
+        onUploadProject={(file) => void handleUploadProjectFile(file)}
         onDuplicateProject={duplicateProject}
-        onDeleteProject={deleteProject}
+        onDeleteProject={requestDeleteProject}
       />
     </div>
   );

@@ -1,10 +1,29 @@
 import React from 'react';
 import Link from 'next/link';
 import LivePreviewSignature from '@/components/landing/LivePreviewSignature';
+import ThemeToggleButton from '@/components/ThemeToggleButton';
+
+const STRUCTURED_DATA = JSON.stringify({
+  '@context': 'https://schema.org',
+  '@type': 'SoftwareApplication',
+  name: 'Openleaf',
+  applicationCategory: 'ProductivityApplication',
+  operatingSystem: 'Web',
+  url: 'https://openleaf.karann.workers.dev/',
+  description:
+    'A free, local-first LaTeX workspace with live KaTeX preview, templates, Beamer slides, and Markdown support.',
+  offers: {
+    '@type': 'Offer',
+    price: '0',
+    priceCurrency: 'USD',
+  },
+});
 
 export default function HomePage() {
   return (
     <div className="home-shell">
+      <a href="#main-content" className="skip-link">Skip to main content</a>
+      <script type="application/ld+json" dangerouslySetInnerHTML={{ __html: STRUCTURED_DATA }} />
       <header className="home-header">
         <div className="home-container home-nav">
           <Link href="/" className="home-wordmark">
@@ -12,28 +31,31 @@ export default function HomePage() {
             <span>Openleaf</span>
           </Link>
           <nav className="home-links" aria-label="Primary">
-            <Link href="/app">Workspace</Link>
+            <Link href="/app">Projects</Link>
             <Link href="/app/tools">Tools</Link>
             <Link href="/app/slides">Slides</Link>
             <Link href="/app/help">Help</Link>
           </nav>
-          <Link href="/app" className="home-cta">
-            Open workspace
-          </Link>
+          <div className="workspace-top-actions">
+            <ThemeToggleButton />
+            <Link href="/app" className="home-cta">
+              Open projects
+            </Link>
+          </div>
         </div>
       </header>
 
-      <main>
+      <main id="main-content">
         <section className="home-hero">
           <div className="home-container home-hero-grid">
             <div className="home-hero-copy">
               <h1>Write LaTeX without the setup.</h1>
               <p>
-                A local-first Overleaf workspace with live math preview and instant exports.
+                A local-first LaTeX workspace with live math preview, templates, and instant exports.
               </p>
               <div className="home-hero-actions">
                 <Link href="/app" className="home-cta home-cta-lg">
-                  Open workspace
+                  Open projects
                 </Link>
                 <Link href="/app/tools" className="home-secondary">
                   Explore tools
@@ -51,15 +73,15 @@ export default function HomePage() {
             <h2 className="home-section-head">Built for focused writing</h2>
             <div className="home-pillars">
               <div className="home-pillar">
-                <h3>Multi-file editor</h3>
+                <h3>Projects &amp; templates</h3>
                 <p>
-                  Organize chapters, bibliographies, and TikZ diagrams with open tabs, project search, and instant brace checks.
+                  Create papers, theses, CVs, and Beamer decks with multi-file folders, bibliographies, and Markdown support.
                 </p>
               </div>
               <div className="home-pillar">
                 <h3>Live KaTeX preview</h3>
                 <p>
-                  See equations, theorems, and proofs typeset as you type, then export clean .tex, .zip, or PDF files.
+                  See equations, theorems, and proofs typeset as you type, then export clean .tex, .md, .zip, or PDF files.
                 </p>
               </div>
               <div className="home-pillar">
@@ -74,7 +96,7 @@ export default function HomePage() {
 
         <section className="home-section home-section-tinted">
           <div className="home-container">
-            <h2 className="home-section-head">Companion tools</h2>
+            <h2 className="home-section-head">Included tools</h2>
             <div className="home-tools-list">
               <Link href="/app/slides" className="home-tool-row">
                 <div>
@@ -90,13 +112,6 @@ export default function HomePage() {
                 </div>
                 <span className="home-tool-action">Open tools</span>
               </Link>
-              <Link href="/app/mcp-guide" className="home-tool-row">
-                <div>
-                  <strong>Local MCP adapter</strong>
-                  <span>Connect Claude Code, Codex, or Cursor to your local conversion tools.</span>
-                </div>
-                <span className="home-tool-action">Read guide</span>
-              </Link>
             </div>
           </div>
         </section>
@@ -106,11 +121,11 @@ export default function HomePage() {
         <div className="home-container home-footer-inner">
           <span className="home-footer-brand">Openleaf</span>
           <nav className="home-footer-links" aria-label="Footer">
-            <Link href="/app">Workspace</Link>
+            <Link href="/app">Projects</Link>
             <Link href="/app/tools">Tools</Link>
             <Link href="/app/slides">Slides</Link>
-            <Link href="/app/conversions">Library</Link>
             <Link href="/app/settings">Settings</Link>
+            <Link href="/app/help">Help</Link>
             <a href="https://github.com/KSB-1789/Openleaf" target="_blank" rel="noreferrer">GitHub</a>
           </nav>
         </div>

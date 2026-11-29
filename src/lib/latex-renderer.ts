@@ -406,13 +406,67 @@ function renderInlineText(raw: string): string {
   }
   text = out;
 
+  // 2.5 Handle \hfill lines cleanly (left + right flex split)
+  if (text.includes('\\hfill')) {
+    const hfillLines = text.split('\n').map((line) => {
+      if (!line.includes('\\hfill')) return line;
+      const parts = line.split(/\\hfill\b/);
+      if (parts.length < 2) return line;
+      const left = renderInlineText(parts[0].trim());
+      const right = renderInlineText(parts.slice(1).join(' ').trim());
+      return hold(`<div class="flex flex-wrap items-baseline justify-between gap-2">${`<span>${left}</span><span>${right}</span>`}</div>`);
+    });
+    text = hfillLines.join('\n');
+  }
+
   // 3. Process nested LaTeX formatting commands recursively before escaping plain text
   const processFormatting = (input: string): string => {
     let result = '';
     let i = 0;
     while (i < input.length) {
+      if (input[i] === '{') {
+        const grp = readBraceGroup(input, i);
+        if (grp) {
+          const sizeMatch = /^\\(Huge|huge|LARGE|Large|large|normalsize|small|footnotesize|scriptsize|tiny)\b\s*([\s\S]*)$/.exec(
+            grp.content.trim()
+          );
+          if (sizeMatch) {
+            const sizeClass: Record<string, string> = {
+              Huge: 'text-3xl',
+              huge: 'text-2xl',
+              LARGE: 'text-2xl',
+              Large: 'text-xl',
+              large: 'text-base tracking-wide',
+              normalsize: 'text-sm',
+              small: 'text-xs',
+              footnotesize: 'text-xs',
+              scriptsize: 'text-[11px]',
+              tiny: 'text-[10px]',
+            };
+            const innerHtml = processFormatting(sizeMatch[2]);
+            result += hold(`<span class="${sizeClass[sizeMatch[1]] ?? ''}">${innerHtml}</span>`);
+            i = grp.endIndex + 1;
+            continue;
+          }
+        }
+      }
       if (input[i] === '\\') {
         const rest = input.slice(i);
+        const hrefMatch = /^\\href\s*\{([^}]*)\}\s*\{/.exec(rest);
+        if (hrefMatch) {
+          const rawUrl = hrefMatch[1].trim();
+          const safeUrl = /^(https?:\/\/|mailto:)/i.test(rawUrl) ? rawUrl : '#';
+          const openIdx = i + hrefMatch[0].length - 1;
+          const grp = readBraceGroup(input, openIdx);
+          if (grp) {
+            const innerHtml = processFormatting(grp.content);
+            result += hold(
+              `<a href="${escapeHtml(safeUrl)}" target="_blank" rel="noreferrer" class="text-blue-700 hover:underline">${innerHtml}</a>`
+            );
+            i = grp.endIndex + 1;
+            continue;
+          }
+        }
         const cmdMatch = /^\\(textbf|textit|emph|underline|texttt|sout|text|mbox|textsc|textrm|textsf)\s*\{/.exec(
           rest
         );
@@ -448,8 +502,20 @@ function renderInlineText(raw: string): string {
           }
         }
 
-        if (rest.startsWith('\\\\')) {
+        const brMatch = /^\\\\(?:\[[^\]]*\])?/.exec(rest);
+        if (brMatch) {
           result += hold('<br />');
+          i += brMatch[0].length;
+          continue;
+        }
+        const barMatch = /^\\textbar(?:\{\})?/.exec(rest);
+        if (barMatch) {
+          result += '|';
+          i += barMatch[0].length;
+          continue;
+        }
+        if (/^\\[;,:]/.test(rest)) {
+          result += hold('<span class="inline-block w-1"></span>');
           i += 2;
           continue;
         }
@@ -667,9 +733,17 @@ function renderDocumentBody(
     );
   });
 
-  // Extract itemize / enumerate
-  src = src.replace(/\\begin\{(itemize|enumerate)\}(?:\[[^\]]*\])?([\s\S]*?)\\end\{\1\}/g, (_, env, inner) =>
-    holdBlock(renderList(inner, env === 'enumerate'))
+  // Extract itemize / enumerate (supporting optional [label={}, leftmargin=0pt, ...])
+  src = src.replace(
+    /\\begin\{(itemize|enumerate)\}(?:\[([^\]]*)\])?([\s\S]*?)\\end\{\1\}/g,
+    (_, env, opts: string | undefined, inner) => {
+      const noBullets = Boolean(opts && /label\s*=\s*\{\s*\}/.test(opts));
+      const rendered = renderList(inner, env === 'enumerate');
+      if (noBullets && env === 'itemize') {
+        return holdBlock(rendered.replace('list-disc', 'list-none').replace('pl-6', 'pl-0'));
+      }
+      return holdBlock(rendered);
+    }
   );
 
   // Extract theorem-like & proof environments
@@ -768,14 +842,23 @@ function renderDocumentBody(
   };
   src = sectionReplace(src);
 
+  // Handle center environment and \hrule
+  src = src.replace(/\\begin\{center\}([\s\S]*?)\\end\{center\}/g, (_, inner: string) =>
+    holdBlock(`<div class="my-3 text-center">${renderDocumentBody(inner.trim(), latexStyle, {})}</div>`)
+  );
+  src = src.replace(/\\hrule\b/g, () => holdBlock('<hr class="my-1.5 border-t border-slate-400" />'));
+
   // Strip alignment/layout declarations that have no visual inline content
   src = src
     .replace(/\\(centering|raggedright|raggedleft|singlespacing|onehalfspacing|doublespacing|newpage|clearpage|pagebreak|maketitle|titlepage)\b/g, '')
     .replace(/\\pagestyle\{[^}]*\}/g, '')
+    .replace(/\\setlength\{[^}]*\}\{[^}]*\}/g, '')
+    .replace(/\\renewcommand\{[^}]*\}\{[^}]*\}/g, '')
+    .replace(/\\setlist(?:\[[^\]]*\])?\{[^}]*\}/g, '')
     .replace(/\\vspace\*?\{[^}]*\}/g, '')
     .replace(/\\hspace\*?\{[^}]*\}/g, ' ')
-    .replace(/\\begin\{(center|flushleft|flushright|abstract)\}/g, '')
-    .replace(/\\end\{(center|flushleft|flushright|abstract)\}/g, '');
+    .replace(/\\begin\{(flushleft|flushright|abstract)\}/g, '')
+    .replace(/\\end\{(flushleft|flushright|abstract)\}/g, '');
 
   // Split into paragraphs
   const paragraphs = src

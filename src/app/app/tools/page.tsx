@@ -53,7 +53,7 @@ const TOOLS: Array<{ id: ToolId; label: string; description: string; icon: React
   { id: 'translate', label: 'Translate', description: 'Translate prose while keeping math intact', icon: Languages },
   { id: 'templates', label: 'Templates', description: 'Apply academic & column layouts', icon: LayoutTemplate },
   { id: 'convert', label: 'Convert', description: 'Export to Word, ODT, Typst, Markdown', icon: FileDown },
-  { id: 'suggestions', label: 'Suggestions', description: 'AI-assisted targeted rewrites', icon: Wand2 },
+  { id: 'suggestions', label: 'Suggestions', description: 'Quick rewrites and clarity edits', icon: Wand2 },
   { id: 'sketch', label: 'Sketch', description: 'Draw or crop diagrams to SVG & TikZ', icon: PenTool },
 ];
 
@@ -501,7 +501,7 @@ function ToolsWorkspaceInner() {
               LaTeX Tools
             </h1>
             <span className="rounded-md bg-[#0071E3]/10 px-2.5 py-0.5 text-xs font-medium text-[#0071E3]">
-              100% Free · Openleaf Local Engine
+              Free · Runs locally
             </span>
           </div>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-400">

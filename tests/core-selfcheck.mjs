@@ -170,6 +170,29 @@ async function run() {
   assert.ok(mdHtml.includes('Inline'));
   assert.ok(mdHtml.includes('<strong>Markdown</strong>'));
 
+  const resumeHtml = renderLatexDocument([
+    '\\documentclass[10pt,a4paper]{article}',
+    '\\begin{document}',
+    '\\begin{center}',
+    '{\\LARGE\\textbf{Jane Doe}}\\\\[5pt]',
+    'City \\;\\textbar{}\\; \\href{https://github.com/example}{\\underline{GitHub}}',
+    '\\end{center}',
+    '{\\large\\textbf{PROJECTS}}\\vspace{2pt}',
+    '\\hrule\\vspace{6pt}',
+    '\\textbf{Openleaf} \\hfill 2024--2026\\\\',
+    '\\begin{itemize}[leftmargin=0pt, label={}, itemsep=3pt]',
+    '  \\item \\textbf{Languages:} TypeScript, Python',
+    '\\end{itemize}',
+    '\\end{document}',
+  ].join('\n'));
+  assert.ok(resumeHtml.includes('text-center'));
+  assert.ok(resumeHtml.includes('Jane Doe'));
+  assert.ok(!resumeHtml.includes('[5pt]'));
+  assert.ok(resumeHtml.includes('href="https://github.com/example"'));
+  assert.ok(resumeHtml.includes('<hr'));
+  assert.ok(resumeHtml.includes('justify-between'));
+  assert.ok(resumeHtml.includes('list-none'));
+
   console.log('ALL OPENLEAF SELF-CHECKS PASSED');
 }
 

@@ -4,12 +4,12 @@ import React from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
+import ThemeToggleButton from '@/components/ThemeToggleButton';
 
 const SUITE_LINKS = [
-  { href: '/app', label: 'Editor' },
+  { href: '/app', label: 'Projects' },
   { href: '/app/tools', label: 'Tools' },
   { href: '/app/slides', label: 'Slides' },
-  { href: '/app/conversions', label: 'Library' },
   { href: '/app/settings', label: 'Settings' },
   { href: '/app/help', label: 'Help' },
 ];
@@ -25,7 +25,7 @@ export default function SuiteTopNav() {
         <span className="workspace-mark" aria-hidden="true"><span>∕</span><span>∕</span><span>∕</span></span>
         <span className="workspace-brand">Open<span>leaf</span></span>
       </Link>
-      <nav className="suite-nav-links" aria-label="Openleaf suite">
+      <nav className="suite-nav-links" aria-label="Openleaf navigation">
         {SUITE_LINKS.map((item) => {
           const active = item.href === '/app' ? pathname === '/app' : pathname.startsWith(item.href);
           return (
@@ -38,8 +38,8 @@ export default function SuiteTopNav() {
             </Link>
           );
         })}
+        <ThemeToggleButton />
       </nav>
     </header>
   );
 }
-

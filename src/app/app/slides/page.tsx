@@ -481,7 +481,7 @@ export default function SlidesPage() {
             ) : (
               <>
                 <Presentation className="h-4 w-4" />
-                <span>Generate presentation · Free · Openleaf Local Engine</span>
+                <span>Generate presentation</span>
               </>
             )}
           </button>
@@ -558,14 +558,6 @@ export default function SlidesPage() {
               >
                 <FileText className="h-3.5 w-3.5" />
                 <span>Download PDF</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => openInOverleaf(beamerLatex, deckTitle)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700"
-              >
-                <ExternalLink className="h-3.5 w-3.5" />
-                <span>Open in Overleaf</span>
               </button>
             </div>
           </div>

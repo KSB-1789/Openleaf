@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
-import { Copy, FolderKanban, Plus, Search, Trash2, X } from 'lucide-react';
+import React, { useMemo, useRef, useState } from 'react';
+import { Copy, FileUp, FolderKanban, Plus, Search, Trash2, X } from 'lucide-react';
 
 export type WorkspaceProject = {
   id: string;
@@ -254,6 +254,7 @@ type ProjectsPanelModalProps = {
   onClose: () => void;
   onSelectProject: (id: string) => void;
   onCreateProject: (name: string, template: ProjectTemplateId) => void;
+  onUploadProject: (file: File) => void;
   onDuplicateProject: (id: string) => void;
   onDeleteProject: (id: string) => void;
 };
@@ -265,6 +266,7 @@ export default function ProjectsPanelModal({
   onClose,
   onSelectProject,
   onCreateProject,
+  onUploadProject,
   onDuplicateProject,
   onDeleteProject,
 }: ProjectsPanelModalProps) {
@@ -272,6 +274,7 @@ export default function ProjectsPanelModal({
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState('new-paper');
   const [template, setTemplate] = useState<ProjectTemplateId>('academic');
+  const uploadRef = useRef<HTMLInputElement>(null);
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -312,6 +315,23 @@ export default function ProjectsPanelModal({
                   aria-label="Filter projects"
                 />
               </div>
+              <button type="button" className="secondary-button" onClick={() => uploadRef.current?.click()} title="Upload .zip or .tex">
+                <FileUp size={14} /> Upload
+              </button>
+              <input
+                ref={uploadRef}
+                type="file"
+                accept=".zip,.tex,.md"
+                hidden
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) {
+                    onUploadProject(f);
+                    onClose();
+                  }
+                  e.target.value = '';
+                }}
+              />
               <button type="button" className="primary-button" onClick={() => setCreating(true)}>
                 <Plus size={14} /> New project
               </button>
@@ -348,17 +368,15 @@ export default function ProjectsPanelModal({
                       >
                         <Copy size={13} />
                       </button>
-                      {projects.length > 1 && (
-                        <button
-                          type="button"
-                          className="file-row-action-btn is-danger"
-                          aria-label={`Delete ${project.name}`}
-                          title="Delete"
-                          onClick={() => onDeleteProject(project.id)}
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        className="file-row-action-btn is-danger"
+                        aria-label={`Delete ${project.name}`}
+                        title="Delete"
+                        onClick={() => onDeleteProject(project.id)}
+                      >
+                        <Trash2 size={13} />
+                      </button>
                     </div>
                   </div>
                 );
