@@ -221,6 +221,7 @@ export default function OverleafWorkspacePage() {
   const [editorPercent, setEditorPercent] = useState(52);
   const [leftOpen, setLeftOpen] = useState(false);
   const [rightOpen, setRightOpen] = useState(true);
+  const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
   const [toast, setToast] = useState('');
   const [projectName, setProjectName] = useState('research-notes');
   const [newFileOpen, setNewFileOpen] = useState(false);
@@ -277,6 +278,12 @@ export default function OverleafWorkspacePage() {
   useEffect(() => {
     document.title = `${projectName} · Openleaf`;
   }, [projectName]);
+
+  useEffect(() => {
+    if (window.innerWidth <= 768) {
+      setViewMode('code');
+    }
+  }, []);
 
   useEffect(() => {
     try {
@@ -1025,11 +1032,19 @@ export default function OverleafWorkspacePage() {
           </div>
         </main>
 
-        {rightOpen && (
-          <aside className="workspace-inspector">
+        {(rightOpen || mobileInspectorOpen) && (
+          <aside className={`workspace-inspector ${mobileInspectorOpen ? 'workspace-inspector-open' : ''}`}>
             <div className="inspector-head">
               <h2>Project details</h2>
-              <button type="button" className="mini-icon-button" onClick={() => setRightOpen(false)} aria-label="Close inspector">
+              <button
+                type="button"
+                className="mini-icon-button"
+                onClick={() => {
+                  setRightOpen(false);
+                  setMobileInspectorOpen(false);
+                }}
+                aria-label="Close inspector"
+              >
                 <X size={15} />
               </button>
             </div>
@@ -1110,7 +1125,78 @@ export default function OverleafWorkspacePage() {
             </div>
           </aside>
         )}
+
+        {mobileInspectorOpen && (
+          <button
+            type="button"
+            className="workspace-mobile-scrim"
+            onClick={() => setMobileInspectorOpen(false)}
+            aria-label="Close project details"
+          />
+        )}
       </div>
+
+      <nav className="mobile-bottom-nav" aria-label="Mobile workspace navigation">
+        <button
+          type="button"
+          className={leftOpen ? 'is-active' : ''}
+          onClick={() => {
+            setMobileInspectorOpen(false);
+            setLeftOpen((prev) => !prev);
+          }}
+        >
+          <Folder size={16} />
+          <span>Files</span>
+        </button>
+        <button
+          type="button"
+          className={viewMode === 'code' && !leftOpen && !mobileInspectorOpen ? 'is-active' : ''}
+          onClick={() => {
+            setLeftOpen(false);
+            setMobileInspectorOpen(false);
+            setViewMode('code');
+          }}
+        >
+          <Code2 size={16} />
+          <span>Code</span>
+        </button>
+        <button
+          type="button"
+          className={viewMode === 'pdf' && !leftOpen && !mobileInspectorOpen ? 'is-active' : ''}
+          onClick={() => {
+            setLeftOpen(false);
+            setMobileInspectorOpen(false);
+            setViewMode('pdf');
+          }}
+        >
+          <FileText size={16} />
+          <span>Preview</span>
+        </button>
+        <button
+          type="button"
+          className={historyOpen ? 'is-active' : ''}
+          onClick={() => {
+            setLeftOpen(false);
+            setMobileInspectorOpen(false);
+            setHistoryOpen(true);
+          }}
+        >
+          <History size={16} />
+          <span>History</span>
+        </button>
+        <button
+          type="button"
+          className={mobileInspectorOpen ? 'is-active' : ''}
+          onClick={() => {
+            setLeftOpen(false);
+            setRightOpen(true);
+            setMobileInspectorOpen((prev) => !prev);
+          }}
+        >
+          <Settings2 size={16} />
+          <span>Details</span>
+        </button>
+      </nav>
 
       <footer className="workspace-statusbar">
         <div>

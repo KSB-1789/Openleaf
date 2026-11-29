@@ -1327,31 +1327,127 @@ select:focus-visible {
   .workspace-sidebar { width: 224px; }
   .pdf-sheet { padding: 32px 32px 48px; }
 }
+.suite-topnav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  height: 52px;
+  border-bottom: 1px solid var(--workspace-border);
+  background: var(--workspace-topbar-bg);
+  padding: 0 16px;
+}
+.suite-brand-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--workspace-text-strong);
+  text-decoration: none;
+  flex-shrink: 0;
+}
+.suite-nav-links {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+}
+.suite-nav-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 32px;
+  border-radius: 6px;
+  padding: 0 12px;
+  color: var(--workspace-muted);
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.suite-nav-pill:hover {
+  background: var(--workspace-blue-dim);
+  color: var(--workspace-text-strong);
+}
+.suite-nav-pill.is-active {
+  background: var(--workspace-blue-ring);
+  color: var(--workspace-text-strong);
+}
+
+.mobile-bottom-nav { display: none; }
+
+@media (hover: none) {
+  .file-row-actions { opacity: 1; }
+}
+
 @media (max-width: 900px) {
   .workspace-topnav { display: none; }
-  .workspace-inspector { display: none; }
+  .workspace-inspector {
+    position: fixed;
+    inset: 0 0 56px auto;
+    z-index: 20;
+    width: 280px;
+    max-width: 85vw;
+    transform: translateX(101%);
+    transition: transform 0.2s ease;
+    box-shadow: var(--surface-popover-shadow);
+  }
+  .workspace-inspector-open { transform: translateX(0); }
   .workspace-sidebar {
     position: fixed;
-    inset: 0 auto 0 0;
-    z-index: 10;
-    width: 256px;
+    inset: 0 auto 56px 0;
+    z-index: 20;
+    width: 264px;
+    max-width: 85vw;
     transform: translateX(-101%);
     transition: transform 0.2s ease;
     box-shadow: var(--surface-popover-shadow);
   }
   .workspace-sidebar-open { transform: translateX(0); }
+  .file-row-actions { opacity: 1; }
   .mobile-icon-button { display: inline-flex; }
   .mobile-only { display: inline-flex; }
   .workspace-brand-block { gap: 8px; }
   .workspace-divider { display: none; }
   .workspace-project-title input { width: 112px; }
   .panel-toggle { display: none; }
+  .workspace-statusbar { display: none; }
+  .mobile-bottom-nav {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    height: 56px;
+    flex-shrink: 0;
+    border-top: 1px solid var(--workspace-border);
+    background: var(--workspace-topbar-bg);
+  }
+  .mobile-bottom-nav button {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    border: 0;
+    background: transparent;
+    color: var(--workspace-muted);
+    font-size: 11px;
+    font-weight: 500;
+  }
+  .mobile-bottom-nav button.is-active {
+    color: var(--workspace-blue);
+  }
+  .workspace-toast { bottom: 68px; right: 12px; }
 }
 @media (max-width: 620px) {
   .workspace-topbar { gap: 8px; padding: 0 12px; }
   .workspace-brand { font-size: 13px; }
-  .workspace-project-title input { width: 88px; font-size: 12px; }
+  .workspace-project-title input { width: 88px; font-size: 14px; }
   .save-status-pill span { display: none; }
+  .save-popover {
+    position: fixed;
+    top: 60px;
+    left: 12px;
+    right: 12px;
+    width: auto;
+    max-width: none;
+  }
   .ghost-action span { display: none; }
   .ghost-action { padding: 0 8px; }
   .avatar-button { display: none; }
@@ -1362,7 +1458,8 @@ select:focus-visible {
   .workspace-resizer { display: none; }
   .preview-panel { border-top: 4px solid var(--workspace-inset); }
   .pdf-stage { padding: 16px 12px; }
-  .pdf-sheet { min-height: 650px; padding: 28px 24px 40px; }
-  .workspace-statusbar { font-size: 10px; }
-  .workspace-statusbar > div:last-child span:last-child { display: none; }
+  .pdf-sheet { min-height: 600px; padding: 24px 20px 40px; }
+  .workspace-search input,
+  .new-file-input input,
+  .github-connect-form input { font-size: 16px; }
 }
