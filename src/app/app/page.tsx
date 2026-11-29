@@ -220,7 +220,7 @@ export default function OverleafWorkspacePage() {
   const [lastCompiled, setLastCompiled] = useState('not yet');
   const [editorPercent, setEditorPercent] = useState(52);
   const [leftOpen, setLeftOpen] = useState(false);
-  const [rightOpen, setRightOpen] = useState(true);
+  const [rightOpen, setRightOpen] = useState(false);
   const [mobileInspectorOpen, setMobileInspectorOpen] = useState(false);
   const [toast, setToast] = useState('');
   const [projectName, setProjectName] = useState('research-notes');
@@ -653,8 +653,10 @@ export default function OverleafWorkspacePage() {
           <button type="button" className="mobile-icon-button" onClick={() => setLeftOpen(true)} aria-label="Open project files">
             <Menu size={18} />
           </button>
-          <div className="workspace-mark" aria-hidden="true"><span>∕</span><span>∕</span><span>∕</span></div>
-          <div className="workspace-brand">Open<span>leaf</span></div>
+          <Link href="/" className="workspace-brand-link">
+            <div className="workspace-mark" aria-hidden="true"><span>∕</span><span>∕</span><span>∕</span></div>
+            <div className="workspace-brand">Open<span>leaf</span></div>
+          </Link>
           <div className="workspace-divider" />
           <div className="workspace-project-title">
             <input value={projectName} onChange={(event) => setProjectName(event.target.value)} aria-label="Project name" />
@@ -880,17 +882,6 @@ export default function OverleafWorkspacePage() {
               <Plus size={15} />
             </button>
             <div className="workspace-tab-spacer" />
-            <button type="button" className="panel-toggle" onClick={() => setRightOpen((previous) => !previous)} title="Toggle project inspector" aria-label="Toggle project inspector">
-              <PanelRight size={15} />
-            </button>
-          </div>
-
-          <div className="workspace-toolbar">
-            <div className="workspace-breadcrumb">
-              <span>{projectName}</span>
-              <ChevronRight size={13} />
-              <strong>{activeFile}</strong>
-            </div>
             <div className="workspace-toolbar-actions">
               <div className="view-switcher" role="group" aria-label="Editor view">
                 <button type="button" className={viewMode === 'split' ? 'view-active' : ''} onClick={() => setViewMode('split')}>
@@ -910,23 +901,14 @@ export default function OverleafWorkspacePage() {
                 <ArrowDownToLine size={15} />
               </button>
             </div>
+            <button type="button" className="panel-toggle" onClick={() => setRightOpen((previous) => !previous)} title="Toggle project inspector" aria-label="Toggle project inspector">
+              <PanelRight size={15} />
+            </button>
           </div>
 
           <div className="workspace-canvas" ref={workspaceRef} style={{ gridTemplateColumns: viewMode === 'split' ? `${editorPercent}% 6px 1fr` : viewMode === 'code' ? '1fr 0 0' : '0 0 1fr' }}>
             {viewMode !== 'pdf' && (
               <section className="editor-panel" aria-label="LaTeX source editor">
-                <div className="panel-topline">
-                  <div>
-                    <span className="panel-kicker">Source</span>
-                    <span className="panel-file-path">{activeFile}</span>
-                  </div>
-                  <div className="editor-topline-actions">
-                    <span className="language-pill">LaTeX</span>
-                    <button type="button" className="toolbar-icon small" onClick={() => setSettingsOpen(true)} aria-label="Editor settings">
-                      <Settings2 size={14} />
-                    </button>
-                  </div>
-                </div>
                 <div className="editor-wrap">
                   <div className="editor-gutter" ref={gutterRef} style={{ fontSize: `${editorFontSize}px` }}>
                     {lines.map((_, index) => (
